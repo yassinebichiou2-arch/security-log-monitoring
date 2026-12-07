@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Logs en direct{% endblock %}
+{% block content %}
+<div class="card mb-3"><div class="card-body d-flex flex-wrap gap-2 align-items-center">
+  <span id="status" class="badge bg-secondary"><i class="bi bi-circle-fill"></i> Connexion…</span>
+  <button id="pause" class="btn btn-sm btn-outline-primary"><i class="bi bi-pause-fill"></i> Pause</button>
+  <button id="clear" class="btn btn-sm btn-outline-secondary"><i class="bi bi-trash"></i> Vider</button>
+  <select id="fLevel" class="form-select form-select-sm w-auto"><option value="">Tous niveaux</option>
+    <option>INFO</option><option>WARNING</option><option>ERROR</option><option>CRITICAL</option></select>
+  <select id="fType" class="form-select form-select-sm w-auto"><option value="">Tous types</option>
+    <option>auth</option><option>intrusion</option><option>access</option><option>firewall</option><option>audit</option></select>
+  <input id="fText" class="form-control form-control-sm w-auto" placeholder="Filtrer (IP, utilisateur…)">
+  <span class="ms-auto small text-muted"><span id="count">0</span> lignes reçues</span>
+</div></div>
+<div id="console" class="live-console"><div class="text-muted">En attente de nouveaux logs… Lancez
+  <code>generator/live.py</code> pour simuler du trafic.</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const consoleEl = document.getElementById("console"), statusEl = document.getElementById("status");
+let paused = false, received = 0, buffer = [];
+const MAX_LINES = 500;
+
+function matches(log) {
+  const lvl = document.getElementById("fLevel").value, type = document.getElementById("fType").value,
+        txt = document.getElementById("fText").value.toLowerCase();
+  return (!lvl || log.level === lvl) && (!type || log.event_type === type) && (!txt || JSON.stringify(log).toLowerCase().includes(txt));
+}
+function addLine(html) {
+  const div = document.createElement("div"); div.className = "line"; div.innerHTML = html;
+  consoleEl.appendChild(div);
+  while (consoleEl.children.length > MAX_LINES) consoleEl.firstChild.remove();
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+}
+function showLog(log) {
+  if (!matches(log)) return;
+  const t = new Date(log["@timestamp"]).toLocaleTimeString("fr-FR");
+  addLine(`<span class="text-secondary">${t}</span> <span class="lvl-${esc(log.level)}">${esc((log.level || "").padEnd(8))}</span> `
+    + `<span class="text-info">${esc((log.service || "").padEnd(8))}</span> ${esc(log.source_ip || "").padEnd(16)} `
+    + `${esc((log.geo || {}).country_iso || "--")} ${esc(log.message)}`);
+}
+function setStatus(text, cls) { statusEl.className = "badge bg-" + cls; statusEl.innerHTML = `<i class="bi bi-circle-fill"></i> ${text}`; }
+
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/live");
+  ws.onopen = () => setStatus("Connecté", "success");
+  ws.onclose = () => { setStatus("Déconnecté, reconnexion…", "danger"); setTimeout(connect, 3000); };
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "error") { setStatus(msg.message, "danger"); return; }
+    if (msg.type === "hello") { consoleEl.innerHTML = ""; return; }
+    if (msg.type === "alert") {
+      const a = msg.data;
+      toast(`[${a.severity}] ${a.message}`, a.severity === "CRITICAL" ? "danger" : "warning");
+      addLine(`<span class="live-alert"><i class="bi bi-bell-fill"></i> ALERTE ${esc(a.severity)} : ${esc(a.message)}</span>`);
+      return;
+    }
+    received++; document.getElementById("count").textContent = received;
+    if (paused) buffer.push(msg.data); else showLog(msg.data);
+  };
+}
+document.getElementById("pause").onclick = e => {
+  paused = !paused;
+  e.currentTarget.innerHTML = paused ? '<i class="bi bi-play-fill"></i> Reprendre' : '<i class="bi bi-pause-fill"></i> Pause';
+  if (!paused) { buffer.forEach(showLog); buffer = []; }
+};
+document.getElementById("clear").onclick = () => { consoleEl.innerHTML = ""; };
+connect();
+</script>
+{% endblock %}

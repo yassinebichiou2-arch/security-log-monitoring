@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Administration{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-12"><div class="card"><div class="card-body">
+    <h2 class="h6">Utilisateurs et rôles</h2>
+    <form id="userForm" class="row g-2 mb-3">
+      <div class="col-md-3"><input name="username" class="form-control form-control-sm" placeholder="Identifiant" required></div>
+      <div class="col-md-3"><input name="email" type="email" class="form-control form-control-sm" placeholder="Email"></div>
+      <div class="col-md-2"><input name="password" type="password" class="form-control form-control-sm" placeholder="Mot de passe (8+)" minlength="8" required></div>
+      <div class="col-md-2"><select name="role" class="form-select form-select-sm"><option>analyste</option><option>auditeur</option><option>admin</option></select></div>
+      <div class="col-md-2"><button class="btn btn-primary btn-sm w-100"><i class="bi bi-person-plus"></i> Créer</button></div>
+    </form>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Identifiant</th><th>Email</th><th>Rôle</th><th>Actif</th><th>Créé le</th></tr></thead>
+      <tbody id="users"></tbody></table></div>
+  </div></div></div>
+  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Pays autorisés (liste blanche)</h2>
+    <p class="small text-muted">Une connexion réussie depuis un autre pays déclenche une alerte CRITICAL. Un pays par ligne : <code>CODE ISO;Nom</code>.</p>
+    <textarea id="countries" class="form-control font-monospace mb-2" rows="6"></textarea>
+    <button id="saveCountries" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> Enregistrer</button>
+  </div></div></div>
+  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Règles d'alerte</h2>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Règle</th><th>Seuil</th><th>Fenêtre (min)</th><th>Gravité</th><th>Active</th><th></th></tr></thead>
+      <tbody id="rules"></tbody></table></div>
+  </div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const ROLES = ["admin", "analyste", "auditeur"], SEVS = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+const opts = (list, cur) => list.map(v => `<option ${v === cur ? "selected" : ""}>${v}</option>`).join("");
+
+async function loadUsers() {
+  const users = await api("/api/users");
+  document.getElementById("users").innerHTML = users.map(u => `<tr data-id="${u.id}">
+    <td>${esc(u.username)}</td><td>${esc(u.email)}</td>
+    <td><select class="form-select form-select-sm w-auto" data-field="role" ${u.username === CURRENT_USER.username ? "disabled" : ""}>${opts(ROLES, u.role)}</select></td>
+    <td><input type="checkbox" class="form-check-input" data-field="active" ${u.active ? "checked" : ""} ${u.username === CURRENT_USER.username ? "disabled" : ""}></td>
+    <td class="small">${fmtDate(u.created_at)}</td></tr>`).join("");
+}
+document.getElementById("users").addEventListener("change", async e => {
+  const tr = e.target.closest("tr"), field = e.target.dataset.field;
+  const value = field === "active" ? e.target.checked : e.target.value;
+  try { await apiJson("/api/users/" + tr.dataset.id, "PUT", { [field]: value }); toast("Utilisateur mis à jour", "success"); }
+  catch (err) { toast(err.message, "danger"); loadUsers(); }
+});
+document.getElementById("userForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  try { await apiJson("/api/users", "POST", Object.fromEntries(new FormData(e.target))); e.target.reset(); toast("Utilisateur créé", "success"); loadUsers(); }
+  catch (err) { toast(err.message, "danger"); }
+});
+
+async function loadCountries() {
+  const list = await api("/api/allowed-countries");
+  document.getElementById("countries").value = list.map(c => `${c.iso_code};${c.name}`).join("\n");
+}
+document.getElementById("saveCountries").onclick = async () => {
+  const data = document.getElementById("countries").value.split("\n").map(l => l.trim()).filter(Boolean)
+    .map(l => { const [iso, ...name] = l.split(";"); return { iso_code: iso.trim(), name: name.join(";").trim() }; });
+  try { await apiJson("/api/allowed-countries", "PUT", data); toast("Liste blanche enregistrée", "success"); loadCountries(); }
+  catch (err) { toast(err.message, "danger"); }
+};
+
+async function loadRules() {
+  const rules = await api("/api/alert-rules");
+  document.getElementById("rules").innerHTML = rules.map(r => `<tr data-id="${r.id}">
+    <td class="small">${esc(r.name)}<br><span class="text-muted">${esc(r.type)}</span></td>
+    <td><input type="number" min="1" class="form-control form-control-sm" style="width:80px" data-field="threshold" value="${r.threshold}"></td>
+    <td><input type="number" min="0" class="form-control form-control-sm" style="width:80px" data-field="window_min" value="${r.window_min}"></td>
+    <td><select class="form-select form-select-sm w-auto" data-field="severity">${opts(SEVS, r.severity)}</select></td>
+    <td><input type="checkbox" class="form-check-input" data-field="active" ${r.active ? "checked" : ""}></td>
+    <td><button class="btn btn-sm btn-outline-primary"><i class="bi bi-save"></i></button></td></tr>`).join("")
+    || `<tr><td colspan="6" class="text-muted">Les règles sont créées au premier démarrage du worker.</td></tr>`;
+}
+document.getElementById("rules").addEventListener("click", async e => {
+  if (!e.target.closest("button")) return;
+  const tr = e.target.closest("tr"), body = {};
+  tr.querySelectorAll("[data-field]").forEach(el => body[el.dataset.field] =
+    el.type === "checkbox" ? el.checked : el.type === "number" ? parseInt(el.value, 10) : el.value);
+  try { await apiJson("/api/alert-rules/" + tr.dataset.id, "PUT", body); toast("Règle enregistrée", "success"); }
+  catch (err) { toast(err.message, "danger"); }
+});
+Promise.all([loadUsers(), loadCountries(), loadRules()]).catch(e => toast(e.message, "danger"));
+</script>
+{% endblock %}

@@ -15,3 +15,4 @@ class Config:
     LOGS_INPUT_DIR = os.getenv("LOGS_INPUT_DIR", "/app/logs_input")           # surveillé par Filebeat
     STAGING_DIR = os.getenv("STAGING_DIR", "/app/logs_input/staging")         # fichiers en attente (non lus par Filebeat)
     MAX_UPLOAD_MB = 10
+    REPORTS_DIR = os.getenv("REPORTS_DIR", "/app/reports")

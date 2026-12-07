@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Recherche dans les logs{% endblock %}
+{% block head %}<link rel="stylesheet" href="https://cdn.datatables.net/2.1.8/css/dataTables.bootstrap5.min.css">{% endblock %}
+{% block content %}
+<div class="card mb-3"><div class="card-body">
+  <form id="searchForm" class="row g-2 align-items-end">
+    <div class="col-12"><input name="q" class="form-control" placeholder="Texte libre : message, utilisateur, ressource… (ex : sql_injection, root)"></div>
+    <div class="col-6 col-md-2"><label class="form-label small">Niveau</label>
+      <select name="level" class="form-select form-select-sm"><option value="">Tous</option>
+        <option>INFO</option><option>WARNING</option><option>ERROR</option><option>CRITICAL</option></select></div>
+    <div class="col-6 col-md-2"><label class="form-label small">Service</label>
+      <select name="service" class="form-select form-select-sm"><option value="">Tous</option>
+        <option>ssh</option><option>vpn</option><option>webmail</option><option>erp</option><option>firewall</option><option>admin</option></select></div>
+    <div class="col-6 col-md-2"><label class="form-label small">Type</label>
+      <select name="event_type" class="form-select form-select-sm"><option value="">Tous</option>
+        <option>auth</option><option>intrusion</option><option>access</option><option>firewall</option><option>audit</option></select></div>
+    <div class="col-6 col-md-2"><label class="form-label small">IP source</label><input name="ip" class="form-control form-control-sm" placeholder="95.31.18.117"></div>
+    <div class="col-6 col-md-1"><label class="form-label small">Pays</label><input name="country" class="form-control form-control-sm" placeholder="CN" maxlength="2"></div>
+    <div class="col-6 col-md-3"><label class="form-label small">Période</label>
+      <div class="input-group input-group-sm"><input type="datetime-local" name="from" class="form-control"><input type="datetime-local" name="to" class="form-control"></div></div>
+    <div class="col-12 d-flex gap-2">
+      <button class="btn btn-primary btn-sm"><i class="bi bi-search"></i> Rechercher</button>
+      <button type="reset" class="btn btn-outline-secondary btn-sm" id="resetBtn"><i class="bi bi-arrow-counterclockwise"></i> Réinitialiser</button>
+      <a class="btn btn-outline-success btn-sm ms-auto" id="exportBtn" href="/api/logs/export"><i class="bi bi-filetype-csv"></i> Export CSV</a>
+    </div>
+  </form>
+</div></div>
+<div class="row g-3">
+  <div class="col-xl-9"><div class="card"><div class="card-body">
+    <h2 class="h6">Résultats : <span id="total">0</span> logs</h2>
+    <table id="results" class="table table-sm table-hover w-100">
+      <thead><tr><th>Date</th><th>Niveau</th><th>Service</th><th>Type</th><th>IP</th><th>Pays</th><th>Message</th><th></th></tr></thead></table>
+  </div></div></div>
+  <div class="col-xl-3"><div class="card"><div class="card-body">
+    <h2 class="h6">Dernières recherches</h2><div id="history" class="list-group list-group-flush small"></div>
+  </div></div></div>
+</div>
+<div class="modal fade" id="detailModal" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Détail du log</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body"><pre id="detail" class="bg-light p-3 rounded small mb-0"></pre></div></div></div></div>
+{% endblock %}
+{% block scripts %}
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://cdn.datatables.net/2.1.8/js/dataTables.min.js"></script>
+<script src="https://cdn.datatables.net/2.1.8/js/dataTables.bootstrap5.min.js"></script>
+<script>
+const form = document.getElementById("searchForm");
+function params() {
+  const p = new URLSearchParams();
+  for (const [k, v] of new FormData(form)) {
+    if (!v) continue;
+    p.set(k, (k === "from" || k === "to") ? new Date(v).toISOString() : v.trim());
+  }
+  return p;
+}
+const table = new DataTable("#results", {
+  serverSide: true, searching: false, ordering: false, pageLength: 50, lengthChange: false,
+  language: { url: "https://cdn.datatables.net/plug-ins/2.1.8/i18n/fr-FR.json" },
+  ajax: async (dt, callback) => {
+    const p = params(); p.set("page", Math.floor(dt.start / dt.length) + 1); p.set("size", dt.length);
+    try {
+      const r = await api("/api/logs/search?" + p);
+      document.getElementById("total").textContent = fmtNum(r.total);
+      callback({ draw: dt.draw, recordsTotal: Math.min(r.total, 10000), recordsFiltered: Math.min(r.total, 10000), data: r.results });
+      loadHistory();
+    } catch (e) { toast(e.message, "danger"); callback({ draw: dt.draw, recordsTotal: 0, recordsFiltered: 0, data: [] }); }
+  },
+  columns: [
+    { data: "@timestamp", render: d => `<span class="text-nowrap">${fmtDate(d)}</span>` },
+    { data: "level", render: levelBadge }, { data: "service", defaultContent: "" }, { data: "event_type", defaultContent: "" },
+    { data: "source_ip", render: d => `<code>${esc(d)}</code>` },
+    { data: null, render: r => esc((r.geo || {}).country_iso || "") },
+    { data: "message", render: esc },
+    { data: "id", render: id => `<button class="btn btn-link btn-sm p-0" data-id="${esc(id)}"><i class="bi bi-eye"></i></button>` },
+  ],
+});
+form.addEventListener("submit", e => { e.preventDefault(); document.getElementById("exportBtn").href = "/api/logs/export?" + params(); table.ajax.reload(); });
+document.getElementById("resetBtn").addEventListener("click", () => setTimeout(() => form.requestSubmit(), 0));
+document.getElementById("results").addEventListener("click", async e => {
+  const btn = e.target.closest("button[data-id]"); if (!btn) return;
+  const log = await api("/api/logs/" + encodeURIComponent(btn.dataset.id));
+  document.getElementById("detail").textContent = JSON.stringify(log, null, 2);
+  bootstrap.Modal.getOrCreateInstance(document.getElementById("detailModal")).show();
+});
+async function loadHistory() {
+  const hist = (await api("/api/searches")).slice(0, 8);
+  document.getElementById("history").innerHTML = hist.map((h, i) => {
+    const label = [h.query, ...Object.entries(h.filters || {}).map(([k, v]) => `${k}=${v}`)].filter(Boolean).join(" · ") || "(toutes les données)";
+    return `<a href="#" class="list-group-item list-group-item-action px-0" data-i="${i}">${esc(label)}
+      <div class="text-muted">${h.result_count} résultats · ${fmtDate(h.created_at)}</div></a>`;
+  }).join("") || `<span class="text-muted">Aucune recherche</span>`;
+  document.querySelectorAll("#history a").forEach(a => a.onclick = ev => {
+    ev.preventDefault(); const h = hist[a.dataset.i]; form.reset(); form.q.value = h.query || "";
+    for (const [k, v] of Object.entries(h.filters || {})) if (form[k] && k !== "from" && k !== "to") form[k].value = v;
+    form.requestSubmit();
+  });
+}
+</script>
+{% endblock %}

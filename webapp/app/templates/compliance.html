@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Conformité et audit{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5"><div class="card"><div class="card-body">
+    <h2 class="h6">Rapports mensuels de conformité (PDF)</h2>
+    <p class="small text-muted">Le rapport du mois en cours est recalculé à chaque ouverture.</p>
+    <ul class="list-group list-group-flush" id="reports"></ul>
+  </div></div></div>
+  <div class="col-lg-7"><div class="card"><div class="card-body">
+    <h2 class="h6">Journal d'audit des administrateurs</h2>
+    <div class="table-responsive" style="max-height:70vh"><table class="table table-sm align-middle mb-0">
+      <thead class="sticky-top bg-white"><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Cible</th><th>Détails</th></tr></thead>
+      <tbody id="audit"></tbody></table></div>
+  </div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+(async () => {
+  try {
+    const reports = await api("/api/reports");
+    document.getElementById("reports").innerHTML = reports.map(r => {
+      const [y, m] = r.month.split("-");
+      return `<li class="list-group-item px-0 d-flex justify-content-between align-items-center">
+        <div><i class="bi bi-file-earmark-pdf text-danger"></i> ${MOIS[m - 1]} ${y}
+          <div class="small text-muted">${r.generated_at ? "Généré le " + fmtDate(r.generated_at) : "Pas encore généré"}</div></div>
+        <div class="btn-group btn-group-sm">
+          <a class="btn btn-outline-primary" target="_blank" href="/api/reports/${r.month}"><i class="bi bi-eye"></i> Voir</a>
+          <a class="btn btn-outline-secondary" href="/api/reports/${r.month}?download=1"><i class="bi bi-download"></i></a></div></li>`;
+    }).join("");
+    const audit = await api("/api/audit");
+    document.getElementById("audit").innerHTML = audit.map(a => `<tr>
+      <td class="small text-nowrap">${fmtDate(a.at)}</td><td>${esc(a.username)}</td>
+      <td><span class="badge text-bg-light border">${esc(a.action)}</span></td><td class="small">${esc(a.target)}</td>
+      <td class="small text-muted">${a.details ? esc(JSON.stringify(a.details)) : ""}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="text-muted">Aucune action d'administration enregistrée</td></tr>`;
+  } catch (e) { toast(e.message, "danger"); }
+})();
+</script>
+{% endblock %}

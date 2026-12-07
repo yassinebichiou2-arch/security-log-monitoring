@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Alertes de sécurité{% endblock %}
+{% block content %}
+<div class="row g-3 mb-3">
+  {% for id, label in [("k_open","Ouvertes"),("k_ack","Prises en charge"),("k_resolved","Résolues"),("k_mttr","MTTR")] %}
+  <div class="col-6 col-lg-3"><div class="card kpi-card"><div class="card-body py-2">
+    <div class="kpi-label">{{ label }}</div><div class="fs-4 fw-semibold" id="{{ id }}">…</div></div></div></div>
+  {% endfor %}
+</div>
+<div class="card mb-3"><div class="card-body">
+  <ul class="nav nav-tabs mb-3" id="tabs">
+    <li class="nav-item"><a class="nav-link active" href="#" data-status="OPEN">Ouvertes</a></li>
+    <li class="nav-item"><a class="nav-link" href="#" data-status="ACKNOWLEDGED">Prises en charge</a></li>
+    <li class="nav-item"><a class="nav-link" href="#" data-status="RESOLVED">Résolues</a></li>
+  </ul>
+  <div class="table-responsive"><table class="table table-sm align-middle">
+    <thead><tr><th>Gravité</th><th>Type</th><th>Message</th><th>IP</th><th>Pays</th><th>Créée le</th><th>Suivi</th><th class="text-end">Actions</th></tr></thead>
+    <tbody id="alerts"></tbody></table></div>
+</div></div>
+<div class="card"><div class="card-body">
+  <h2 class="h6">Adresses IP bloquées</h2>
+  <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+    <thead><tr><th>IP</th><th>Motif</th><th>Échecs</th><th>Bloquée le</th><th>Expire le</th><th>État</th><th></th></tr></thead>
+    <tbody id="blocked"></tbody></table></div>
+</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+let status = "OPEN";
+const isAdmin = CURRENT_USER.role === "admin";
+document.querySelectorAll("#tabs a").forEach(a => a.onclick = e => {
+  e.preventDefault(); document.querySelectorAll("#tabs a").forEach(x => x.classList.remove("active"));
+  a.classList.add("active"); status = a.dataset.status; loadAlerts();
+});
+
+async function loadAlerts() {
+  const all = await api("/api/alerts");
+  const count = s => all.filter(a => a.status === s).length;
+  document.getElementById("k_open").textContent = count("OPEN");
+  document.getElementById("k_ack").textContent = count("ACKNOWLEDGED");
+  document.getElementById("k_resolved").textContent = count("RESOLVED");
+  const rows = all.filter(a => a.status === status);
+  document.getElementById("alerts").innerHTML = rows.map(a => `<tr>
+    <td>${sevBadge(a.severity)}</td><td><small>${esc(a.type)}</small></td>
+    <td>${esc(a.message)}${(a.comments || []).map(c => `<div class="small text-muted"><i class="bi bi-chat-left-text"></i> ${esc(c.by)} : ${esc(c.text)}</div>`).join("")}</td>
+    <td><code>${esc(a.source_ip)}</code></td><td>${esc(a.country || "")}</td><td class="text-nowrap small">${fmtDate(a.created_at)}</td>
+    <td class="small">${a.ack_by ? "Pris par " + esc(a.ack_by) : "-"}${a.resolved_at ? "<br>Résolue " + fmtDate(a.resolved_at) : ""}</td>
+    <td class="text-end text-nowrap">
+      ${a.status === "OPEN" ? `<button class="btn btn-sm btn-outline-primary" data-act="ack" data-id="${a.id}">Prendre en charge</button>` : ""}
+      ${a.status !== "RESOLVED" ? `<button class="btn btn-sm btn-success" data-act="resolve" data-id="${a.id}">Résoudre</button>` : ""}
+      <button class="btn btn-sm btn-outline-secondary" data-act="comment" data-id="${a.id}"><i class="bi bi-chat"></i></button>
+    </td></tr>`).join("") || `<tr><td colspan="8" class="text-muted">Aucune alerte dans cet onglet</td></tr>`;
+}
+
+document.getElementById("alerts").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]"); if (!b) return;
+  const body = {};
+  if (b.dataset.act === "comment" || b.dataset.act === "resolve") {
+    const text = prompt(b.dataset.act === "resolve" ? "Commentaire de résolution (facultatif) :" : "Commentaire :");
+    if (text === null) return;
+    if (text) body.comment = text;
+  }
+  if (b.dataset.act !== "comment") body.action = b.dataset.act;
+  try { await apiJson("/api/alerts/" + b.dataset.id, "PATCH", body); toast("Alerte mise à jour", "success"); refresh(); }
+  catch (err) { toast(err.message, "danger"); }
+});
+
+async function loadBlocked() {
+  const ips = await api("/api/blocked-ips");
+  document.getElementById("blocked").innerHTML = ips.map(b => `<tr>
+    <td><code>${esc(b.ip)}</code></td><td class="small">${esc(b.reason)}</td><td>${b.fail_count}</td>
+    <td class="small">${fmtDate(b.blocked_at)}</td><td class="small">${fmtDate(b.expires_at)}</td>
+    <td>${b.active ? '<span class="badge bg-danger">Bloquée</span>' : '<span class="badge bg-secondary">Expirée</span>'}</td>
+    <td class="text-end">${isAdmin ? `<button class="btn btn-sm btn-outline-danger" data-ip="${esc(b.ip)}"><i class="bi bi-unlock"></i> Débloquer</button>` : ""}</td>
+  </tr>`).join("") || `<tr><td colspan="7" class="text-muted">Aucune IP bloquée</td></tr>`;
+}
+document.getElementById("blocked").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-ip]"); if (!b || !confirm(`Débloquer ${b.dataset.ip} ?`)) return;
+  try { await api("/api/blocked-ips/" + encodeURIComponent(b.dataset.ip), { method: "DELETE" }); toast("IP débloquée", "success"); refresh(); }
+  catch (err) { toast(err.message, "danger"); }
+});
+
+async function refresh() {
+  try {
+    await Promise.all([loadAlerts(), loadBlocked()]);
+    const s = await api("/api/stats/overview");
+    document.getElementById("k_mttr").textContent = s.mttr_minutes == null ? "-" : s.mttr_minutes + " min";
+  } catch (e) { toast(e.message, "danger"); }
+}
+refresh();
+setInterval(refresh, 30000);
+</script>
+{% endblock %}

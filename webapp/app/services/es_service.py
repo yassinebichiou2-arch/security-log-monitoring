@@ -67,6 +67,9 @@ def overview(args):
         "auth": {"filter": {"term": {"event_type": "auth"}},
                  "aggs": {"success": {"filter": {"term": {"status": "success"}}}}},
         "per_hour": {"date_histogram": {"field": "@timestamp", "fixed_interval": "1h"}},
+        "today": {"filter": {"range": {"@timestamp": {"gte": "now/d"}}}},
+        "failures_per_hour": {"filter": {"bool": {"filter": [{"term": {"event_type": "auth"}}, {"term": {"status": "failure"}}]}},
+                              "aggs": {"h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "1h"}}}},
     })
     a = res["aggregations"]
 
@@ -85,4 +88,42 @@ def overview(args):
         "by_country": buckets(a["by_country"]),
         "top_failed_ips": buckets(a["top_failed_ips"]["ips"]),
         "per_hour": [{"time": b["key_as_string"], "count": b["doc_count"]} for b in a["per_hour"]["buckets"]],
+        "logs_today": a["today"]["doc_count"],
+        "auth_success": a["auth"]["success"]["doc_count"],
+        "auth_failure": auth_total - a["auth"]["success"]["doc_count"],
+        "failures_per_hour": [{"time": b["key_as_string"], "count": b["doc_count"]}
+                              for b in a["failures_per_hour"]["h"]["buckets"]],
     }
+
+
+def recent_logs(since, size=200):
+    """Logs indexés depuis `since` (utilisé par le flux en direct /ws/live)."""
+    res = es.search(index=INDEX, size=size, sort=[{"@timestamp": "asc"}],
+                    query={"range": {"@timestamp": {"gte": since.isoformat()}}})
+    return [{"id": h["_id"], **h["_source"]} for h in res["hits"]["hits"]]
+
+
+def month_report(start, end):
+    """Agrégations du rapport mensuel de conformité."""
+    rng = {"range": {"@timestamp": {"gte": start.isoformat(), "lt": end.isoformat()}}}
+    res = es.search(index=INDEX, size=0, query=rng, track_total_hits=True, aggs={
+        "by_level": {"terms": {"field": "level", "size": 10}},
+        "by_event_type": {"terms": {"field": "event_type", "size": 10}},
+        "intrusions": {"filter": {"term": {"event_type": "intrusion"}},
+                       "aggs": {"types": {"terms": {"field": "action", "size": 10}}}},
+        "auth": {"filter": {"term": {"event_type": "auth"}},
+                 "aggs": {"status": {"terms": {"field": "status", "size": 5}}}},
+        "top_failed_ips": {"filter": {"bool": {"filter": [{"term": {"event_type": "auth"}}, {"term": {"status": "failure"}}]}},
+                           "aggs": {"ips": {"terms": {"field": "source_ip", "size": 10}}}},
+        "countries": {"terms": {"field": "geo.country_iso", "size": 10}},
+        "denied_access": {"filter": {"bool": {"filter": [{"term": {"event_type": "access"}}, {"term": {"status": "failure"}}]}}},
+    })
+    a = res["aggregations"]
+
+    def b(agg):
+        return {x["key"]: x["doc_count"] for x in agg["buckets"]}
+
+    return {"total_logs": res["hits"]["total"]["value"], "by_level": b(a["by_level"]),
+            "by_event_type": b(a["by_event_type"]), "intrusions": b(a["intrusions"]["types"]),
+            "auth": b(a["auth"]["status"]), "top_failed_ips": b(a["top_failed_ips"]["ips"]),
+            "countries": b(a["countries"]), "denied_access": a["denied_access"]["doc_count"]}

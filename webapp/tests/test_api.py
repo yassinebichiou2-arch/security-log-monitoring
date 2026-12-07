@@ -142,3 +142,59 @@ def test_creation_utilisateur(client, login):
 def test_swagger(client):
     assert client.get("/api/docs").status_code == 200
     assert "/api/alerts" in client.get("/api/openapi.json").json["paths"]
+
+
+# ---------- S7 : pages Web, audit, rapport PDF ----------
+def test_pages_redirigent_vers_login_sans_session(client):
+    r = client.get("/dashboard")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+    assert client.get("/login").status_code == 200
+
+
+def test_pages_selon_le_role(client, login):
+    login("analyste")
+    assert client.get("/dashboard").status_code == 200
+    assert client.get("/search").status_code == 200
+    assert client.get("/live").status_code == 200
+    assert client.get("/upload").status_code == 403          # réservé à l'admin
+    assert client.get("/compliance").status_code == 403      # réservé à l'auditeur et à l'admin
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "Recherche" in html and "Administration" not in html   # menu filtré selon le rôle
+
+
+def test_toutes_les_pages_admin(client, login):
+    login("admin")
+    for url in ("/dashboard", "/upload", "/search", "/alerts", "/live", "/administration", "/compliance"):
+        assert client.get(url).status_code == 200, url
+
+
+def test_stats_tableau_de_bord(client, login):
+    login("admin")
+    s = client.get("/api/stats/overview").json
+    assert s["logs_today"] == 42 and s["auth_failure"] == 568 and s["files_total"] == 0
+    assert s["failures_per_hour"][0]["count"] == 3
+
+
+def test_journal_audit(client, login):
+    login("admin")
+    client.post("/api/users", json={"username": "auditeur2", "password": "Motdepasse1", "role": "auditeur"})
+    client.put("/api/allowed-countries", json=[{"iso_code": "TN", "name": "Tunisie"}])
+    client.post("/api/auth/logout")
+    login("auditeur")
+    actions = [a["action"] for a in client.get("/api/audit").json]
+    assert actions == ["UPDATE_ALLOWED_COUNTRIES", "CREATE_USER"]
+
+
+def test_rapport_pdf(client, login):
+    login("auditeur")
+    months = client.get("/api/reports").json
+    assert len(months) == 6
+    r = client.get(f"/api/reports/{months[0]['month']}")
+    assert r.status_code == 200 and r.mimetype == "application/pdf" and r.data.startswith(b"%PDF")
+    assert client.get("/api/reports").json[0]["generated_at"] is not None
+    assert client.get("/api/reports/2026-13").status_code == 400
+
+
+def test_analyste_pas_de_rapport(client, login):
+    login("analyste")
+    assert client.get("/api/reports").status_code == 403

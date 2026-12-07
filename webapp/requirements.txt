@@ -2,3 +2,5 @@ flask==3.0.3
 pymongo==4.8.0
 redis==5.0.8
 elasticsearch==8.15.1
+flask-sock==0.7.0
+reportlab==4.2.5

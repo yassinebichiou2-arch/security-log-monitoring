@@ -13,6 +13,14 @@ class FakeES:
     """Remplace Elasticsearch dans les tests : renvoie des réponses fixes."""
 
     def search(self, **kw):
+        if "denied_access" in kw.get("aggs", {}):  # rapport mensuel
+            def b(d):
+                return {"buckets": [{"key": k, "doc_count": v} for k, v in d.items()]}
+            return {"hits": {"total": {"value": 2000}}, "aggregations": {
+                "by_level": b({"INFO": 1100, "CRITICAL": 60}), "by_event_type": b({"auth": 1400}),
+                "intrusions": {"types": b({"xss": 10})}, "auth": {"status": b({"success": 832, "failure": 568})},
+                "top_failed_ips": {"ips": b({"95.31.18.117": 17})}, "countries": b({"TN": 600, "CN": 200}),
+                "denied_access": {"doc_count": 12}}}
         if kw.get("size") == 0:
             def b(d):
                 return {"buckets": [{"key": k, "doc_count": v} for k, v in d.items()]}
@@ -21,7 +29,10 @@ class FakeES:
                 "by_event_type": b({"auth": 1400}), "by_service": b({"ssh": 400}), "by_country": b({"TN": 623}),
                 "top_failed_ips": {"ips": b({"95.31.18.117": 17})},
                 "auth": {"doc_count": 1400, "success": {"doc_count": 832}},
-                "per_hour": {"buckets": [{"key_as_string": "2026-12-01T10:00:00Z", "doc_count": 5}]}}}
+                "per_hour": {"buckets": [{"key_as_string": "2026-12-01T10:00:00Z", "doc_count": 5}]},
+                "today": {"doc_count": 42},
+                "failures_per_hour": {"h": {"buckets": [{"key_as_string": "2026-12-01T10:00:00Z", "doc_count": 3}]}},
+                }}
         return {"hits": {"total": {"value": 1}, "hits": [
             {"_id": "abc", "_source": {"@timestamp": "2026-12-01T10:00:00Z", "level": "CRITICAL",
                                        "event_type": "intrusion", "message": "IDS: xss"}}]}}
@@ -36,6 +47,7 @@ class FakeES:
 def app(tmp_path):
     os.environ["LOGS_INPUT_DIR"] = str(tmp_path)
     os.environ["STAGING_DIR"] = str(tmp_path / "staging")
+    os.environ["REPORTS_DIR"] = str(tmp_path / "reports")
     from app.services import es_service, mongo_service, redis_service
     fake_redis = fakeredis.FakeRedis(decode_responses=True)
     with mock.patch.object(mongo_service, "MongoClient", mongomock.MongoClient), \

@@ -23,3 +23,17 @@ def oid(value):
         return ObjectId(value)
     except (InvalidId, TypeError):
         return None
+
+
+def audit(action, target, details=None):
+    """Journal d'audit des actions d'administration (collection audit, consultée par l'auditeur)."""
+    from datetime import timezone
+
+    from flask import g
+
+    from ..services import mongo_service
+    user = getattr(g, "user", None) or {}
+    mongo_service.db.audit.insert_one({
+        "username": user.get("username"), "role": user.get("role"), "action": action,
+        "target": target, "details": details, "at": datetime.now(timezone.utc),
+    })

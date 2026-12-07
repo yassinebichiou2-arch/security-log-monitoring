@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from flask import g, jsonify, request
 
 from . import api
-from .common import oid, to_json
+from .common import audit, oid, to_json
 from .decorators import login_required
 from ..services import mongo_service, redis_service
 
@@ -76,6 +76,7 @@ def unblock_ip(ip):
     redis_service.r.delete(f"blocked:{ip}", f"fail:{ip}")
     if res.matched_count == 0:
         return jsonify(error="IP non bloquée"), 404
+    audit("UNBLOCK_IP", ip)
     return jsonify(message=f"IP {ip} débloquée")
 
 
@@ -96,6 +97,7 @@ def set_countries():
     col = mongo_service.db.allowed_countries
     col.delete_many({})
     col.insert_many([{"iso_code": c["iso_code"].upper(), "name": c.get("name", "")} for c in data])
+    audit("UPDATE_ALLOWED_COUNTRIES", ",".join(c["iso_code"].upper() for c in data))
     return get_countries()
 
 
@@ -132,6 +134,7 @@ def create_rule():
             "window_min": data.get("window_min", 15), "severity": data.get("severity", "HIGH"),
             "active": data.get("active", True)}
     rule["_id"] = mongo_service.db.alert_rules.insert_one(dict(rule)).inserted_id
+    audit("CREATE_ALERT_RULE", rule["name"], {"type": rule["type"], "threshold": rule["threshold"]})
     return jsonify(to_json(rule)), 201
 
 
@@ -147,4 +150,5 @@ def update_rule(rule_id):
     res = mongo_service.db.alert_rules.update_one({"_id": _id}, {"$set": data}) if _id and data else None
     if not res or res.matched_count == 0:
         return jsonify(error="Règle introuvable ou rien à modifier"), 404
+    audit("UPDATE_ALERT_RULE", rule_id, data)
     return jsonify(to_json(mongo_service.db.alert_rules.find_one({"_id": _id})))

@@ -32,5 +32,6 @@ def alert_kpis():
         "alerts_open": db.alerts.count_documents({"status": {"$ne": "RESOLVED"}}),
         "alerts_total": db.alerts.count_documents({}),
         "blocked_ips": db.blocked_ips.count_documents({"unblocked_by": None}),
+        "files_total": db.files.count_documents({}),
         "mttr_minutes": round(sum(durations) / len(durations), 1) if durations else None,
     }

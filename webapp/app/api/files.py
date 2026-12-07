@@ -11,6 +11,7 @@ from flask import current_app, g, jsonify, request
 from werkzeug.utils import secure_filename
 
 from . import api
+from .common import audit
 from .decorators import login_required
 from ..services import mongo_service
 
@@ -96,6 +97,7 @@ def upload_file():
         "error": "; ".join(errors) if errors else None,
     }
     doc_id = mongo_service.db.files.insert_one(doc).inserted_id
+    audit("UPLOAD_FILE", name, {"status": doc["status"], "log_count": count})
     if not errors:
         os.makedirs(current_app.config["STAGING_DIR"], exist_ok=True)
         with open(os.path.join(current_app.config["STAGING_DIR"], f"{doc_id}.{fmt}"), "wb") as out:
@@ -145,6 +147,7 @@ def ingest_file(file_id):
         files.update_one({"_id": doc["_id"]}, {"$set": {"status": "ERROR", "error": str(e)}})
         return jsonify(error=f"Copie impossible : {e}"), 500
     files.update_one({"_id": doc["_id"]}, {"$set": {"status": "DONE", "ingested_at": datetime.now(timezone.utc)}})
+    audit("INGEST_FILE", doc["filename"], {"log_count": doc["log_count"]})
     return jsonify(message="Fichier transmis à Filebeat pour indexation", status="DONE", path=dst)
 
 

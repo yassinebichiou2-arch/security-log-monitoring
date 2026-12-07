@@ -14,7 +14,11 @@ def create_app(config=Config):
     redis_service.init_redis(app.config["REDIS_HOST"], app.config["REDIS_PASSWORD"])
 
     from .api import api
+    from .live import sock
+    from .web import web
     app.register_blueprint(api)
+    app.register_blueprint(web)
+    sock.init_app(app)
 
     @app.get("/health")
     def simple_health():  # utilisé par le health check Docker

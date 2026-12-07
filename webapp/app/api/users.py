@@ -5,7 +5,7 @@ from pymongo.errors import DuplicateKeyError
 from werkzeug.security import generate_password_hash
 
 from . import api
-from .common import oid, to_json
+from .common import audit, oid, to_json
 from .decorators import login_required
 from ..services import mongo_service
 
@@ -37,6 +37,7 @@ def create_user():
         user["_id"] = mongo_service.db.users.insert_one(dict(user)).inserted_id
     except DuplicateKeyError:
         return jsonify(error="Ce nom d'utilisateur existe déjà"), 409
+    audit("CREATE_USER", user["username"], {"role": user["role"]})
     return jsonify(_public(user)), 201
 
 
@@ -57,4 +58,5 @@ def update_user(user_id):
     res = mongo_service.db.users.update_one({"_id": _id}, {"$set": update}) if _id and update else None
     if not res or res.matched_count == 0:
         return jsonify(error="Utilisateur introuvable ou rien à modifier"), 404
+    audit("UPDATE_USER", user_id, {k: v for k, v in update.items() if k != "password_hash"})
     return jsonify(_public(mongo_service.db.users.find_one({"_id": _id})))

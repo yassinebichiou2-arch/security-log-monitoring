@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Upload de fichiers de logs{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="card"><div class="card-body">
+      <h2 class="h6">1. Choisir un fichier</h2>
+      <div class="mb-3">
+        <label class="form-label small" for="format">Format</label>
+        <select id="format" class="form-select form-select-sm"><option value="csv">CSV</option><option value="json">JSON (une ligne par log)</option></select>
+      </div>
+      <div id="drop" class="drop-zone">
+        <i class="bi bi-cloud-arrow-up fs-1 text-primary"></i>
+        <p class="mb-1">Glissez-déposez un fichier ici</p>
+        <p class="small text-muted mb-0">ou cliquez pour parcourir · 10 Mo maximum</p>
+        <input type="file" id="file" accept=".csv,.json" hidden>
+      </div>
+      <div class="progress mt-3 d-none" id="progressWrap" style="height:18px">
+        <div class="progress-bar progress-bar-striped progress-bar-animated" id="progress" style="width:0%">0 %</div>
+      </div>
+      <div id="result" class="mt-3"></div>
+    </div></div>
+  </div>
+  <div class="col-lg-7">
+    <div class="card"><div class="card-body">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h6 mb-0">2. Aperçu (10 premières lignes)</h2>
+        <button id="ingest" class="btn btn-success btn-sm" disabled><i class="bi bi-send"></i> Injecter dans Elasticsearch</button>
+      </div>
+      <div class="table-responsive" id="preview"><p class="text-muted small mb-0">Aucun fichier validé pour l'instant.</p></div>
+    </div></div>
+  </div>
+  <div class="col-12">
+    <div class="card"><div class="card-body">
+      <h2 class="h6">Fichiers récents</h2>
+      <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+        <thead><tr><th>Fichier</th><th>Format</th><th>Taille</th><th>Logs</th><th>Statut</th><th>Par</th><th>Date</th><th>Erreur</th></tr></thead>
+        <tbody id="files"></tbody></table></div>
+    </div></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const STATUS = { VALIDATED: "primary", INGESTING: "warning text-dark", DONE: "success", ERROR: "danger" };
+let currentId = null;
+const drop = document.getElementById("drop"), input = document.getElementById("file");
+
+drop.addEventListener("click", () => input.click());
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("dragover"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("dragover"); }));
+drop.addEventListener("drop", e => e.dataTransfer.files[0] && send(e.dataTransfer.files[0]));
+input.addEventListener("change", () => input.files[0] && send(input.files[0]));
+
+function send(file) {
+  const fmt = document.getElementById("format").value;
+  if (!file.name.toLowerCase().endsWith("." + fmt)) { toast(`Le fichier doit avoir l'extension .${fmt}`, "warning"); return; }
+  const form = new FormData(); form.append("file", file);
+  const xhr = new XMLHttpRequest(), bar = document.getElementById("progress");
+  document.getElementById("progressWrap").classList.remove("d-none");
+  xhr.upload.onprogress = e => { const p = Math.round(e.loaded / e.total * 100); bar.style.width = p + "%"; bar.textContent = p + " %"; };
+  xhr.onload = () => {
+    const data = JSON.parse(xhr.responseText || "{}"), res = document.getElementById("result");
+    if (xhr.status === 201) {
+      currentId = data.id;
+      res.innerHTML = `<div class="alert alert-success py-2 mb-0"><b>${esc(data.filename)}</b> validé : ${data.log_count} logs.</div>`;
+      loadPreview(); document.getElementById("ingest").disabled = false;
+    } else {
+      currentId = null; document.getElementById("ingest").disabled = true;
+      res.innerHTML = `<div class="alert alert-danger py-2 mb-0">${esc(data.error || "Erreur " + xhr.status)}</div>`;
+    }
+    loadFiles();
+  };
+  xhr.open("POST", "/api/files"); xhr.send(form);
+}
+
+async function loadPreview() {
+  const d = await api(`/api/files/${currentId}/preview`), cols = Object.keys(d.preview[0] || {});
+  document.getElementById("preview").innerHTML = `<table class="table table-sm table-striped small mb-0">
+    <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+    <tbody>${d.preview.map(r => `<tr>${cols.map(c => `<td>${c === "level" ? levelBadge(r[c]) : esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+document.getElementById("ingest").addEventListener("click", async () => {
+  try {
+    const r = await api(`/api/files/${currentId}/ingest`, { method: "POST" });
+    toast(r.message, "success"); currentId = null; document.getElementById("ingest").disabled = true; loadFiles();
+  } catch (e) { toast(e.message, "danger"); }
+});
+
+async function loadFiles() {
+  const files = await api("/api/files");
+  document.getElementById("files").innerHTML = files.slice(0, 20).map(f => `<tr>
+    <td>${esc(f.filename)}</td><td>${esc(f.format)}</td><td>${(f.size / 1024).toFixed(1)} Ko</td><td>${f.log_count}</td>
+    <td><span class="badge bg-${STATUS[f.status] || "secondary"}">${f.status}</span></td><td>${esc(f.uploaded_by)}</td>
+    <td>${fmtDate(f.uploaded_at)}</td><td class="small text-danger">${esc(f.error || "")}</td></tr>`).join("")
+    || `<tr><td colspan="8" class="text-muted">Aucun fichier</td></tr>`;
+}
+loadFiles();
+</script>
+{% endblock %}
