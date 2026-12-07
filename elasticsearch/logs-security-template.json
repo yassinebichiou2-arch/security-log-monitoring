@@ -1,0 +1,31 @@
+{
+  "index_patterns": ["logs-security-*"],
+  "priority": 500,
+  "template": {
+    "settings": { "number_of_shards": 1, "number_of_replicas": 0 },
+    "mappings": {
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "level": { "type": "keyword" },
+        "service": { "type": "keyword" },
+        "event_type": { "type": "keyword" },
+        "action": { "type": "keyword" },
+        "status": { "type": "keyword" },
+        "username": { "type": "keyword" },
+        "source_ip": { "type": "ip" },
+        "resource": { "type": "keyword" },
+        "message": { "type": "text" },
+        "source_file": { "type": "keyword" },
+        "tags": { "type": "keyword" },
+        "geo": {
+          "properties": {
+            "country_iso": { "type": "keyword" },
+            "country_name": { "type": "keyword" },
+            "city_name": { "type": "keyword" },
+            "location": { "type": "geo_point" }
+          }
+        }
+      }
+    }
+  }
+}

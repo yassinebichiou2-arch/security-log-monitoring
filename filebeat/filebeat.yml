@@ -1,0 +1,15 @@
+filebeat.inputs:
+  - type: filestream
+    id: logs-input-json
+    paths:
+      - /logs_input/*.json
+    fields:
+      log_format: json
+  - type: filestream
+    id: logs-input-csv
+    paths:
+      - /logs_input/*.csv
+    fields:
+      log_format: csv
+output.logstash:
+  hosts: ["logstash:5044"]

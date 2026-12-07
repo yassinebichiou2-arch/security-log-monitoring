@@ -1,0 +1,59 @@
+services:
+  logstash:
+    volumes:
+      - ./logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+      - ./elasticsearch:/usr/share/logstash/templates:ro
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:${ELK_VERSION}
+    container_name: filebeat
+    user: root
+    command: ["filebeat", "-e", "--strict.perms=false"]
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - ./logs_input:/logs_input:ro
+      - filebeat_data:/usr/share/filebeat/data
+    networks:
+      - elk_net
+    depends_on:
+      - logstash
+    restart: unless-stopped
+
+  # S6 - moteur d'alerting
+  worker:
+    build: ./worker
+    container_name: worker
+    env_file: .env
+    environment:
+      - ES_HOST=http://elasticsearch:9200
+      - MONGO_URI=mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=admin
+      - REDIS_HOST=redis
+      - CHECK_INTERVAL=30
+      - SMTP_HOST=mailpit
+      - SMTP_PORT=1025
+      - MAIL_TO=soc@security.local
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+    networks:
+      - elk_net
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # S6 - serveur mail de test : les emails d'alerte sont visibles sur http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: mailpit
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    networks:
+      - elk_net
+    restart: unless-stopped
+
+volumes:
+  filebeat_data:

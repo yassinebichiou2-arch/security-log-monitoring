@@ -1,0 +1,6 @@
+- pipeline.id: beats-router
+  path.config: "/usr/share/logstash/pipeline/router.conf"
+- pipeline.id: auth-csv
+  path.config: "/usr/share/logstash/pipeline/auth-csv.conf"
+- pipeline.id: auth-json
+  path.config: "/usr/share/logstash/pipeline/auth-json.conf"

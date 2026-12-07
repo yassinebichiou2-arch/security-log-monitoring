@@ -1,0 +1,5 @@
+.env
+__pycache__/
+*.pyc
+logs_input/*
+!logs_input/.gitkeep.pytest_cache/
