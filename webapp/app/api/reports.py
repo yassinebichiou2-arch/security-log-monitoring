@@ -50,5 +50,5 @@ def download_report(month):
 @api.get("/audit")
 @login_required("auditeur", "admin")
 def audit_log():
-    docs = mongo_service.db.audit.find().sort("at", -1).limit(200)
+    docs = mongo_service.db.audit.find().sort([("at", -1), ("_id", -1)]).limit(200)
     return jsonify([to_json(d) for d in docs])
