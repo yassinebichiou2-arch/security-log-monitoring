@@ -17,6 +17,11 @@ class FakeES:
         return {"count": 42}
 
     def search(self, **kw):
+        if "suggest" in kw:  # correction orthographique : "acepted" -> "accepted"
+            text = kw["suggest"]["fix"]["text"]
+            i = text.find("acepted")
+            return {"suggest": {"fix": [{"text": "acepted", "offset": i, "length": 7,
+                                         "options": [{"text": "accepted", "score": 0.85, "freq": 900}]}] if i >= 0 else []}}
         FakeES.last_search = kw
         if "denied_access" in kw.get("aggs", {}):  # rapport mensuel
             def b(d):

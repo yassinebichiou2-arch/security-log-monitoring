@@ -80,6 +80,45 @@ def test_upload_format_refuse(client, login):
     assert client.post("/api/files", data={"file": (io.BytesIO(b"x"), "a.exe")}).status_code == 400
 
 
+GOOD_TXT = (b"# fichier de test\n"
+            b"2026-12-07T23:15:22Z ERROR [ssh] type=auth action=login status=failure user=root ip=41.226.12.10 Failed password\n"
+            b"2026-12-07T23:16:00Z INFO [webmail] Accepted password for admin from 90.45.12.77\n")
+
+
+def test_upload_txt_converti_en_json(client, login, tmp_path):
+    import json
+    login("admin")
+    r = client.post("/api/files", data={"file": (io.BytesIO(GOOD_TXT), "syslog.txt")})
+    assert r.status_code == 201 and r.json["format"] == "txt" and r.json["log_count"] == 2
+    fid = r.json["id"]
+    rows = client.get(f"/api/files/{fid}/preview").json["preview"]
+    assert rows[0]["username"] == "root" and rows[0]["status"] == "failure" and rows[0]["service"] == "ssh"
+    assert rows[1]["source_ip"] == "90.45.12.77" and rows[1]["event_type"] == "auth"   # IP et type déduits du texte
+    assert client.post(f"/api/files/{fid}/ingest").json["status"] == "DONE"
+    out = tmp_path / f"upload_{fid}.json"                                            # lu par le pipeline auth-json
+    assert out.exists() and json.loads(out.read_text().splitlines()[0])["level"] == "ERROR"
+
+
+def test_upload_txt_invalide(client, login):
+    login("admin")
+    r = client.post("/api/files", data={"file": (io.BytesIO(b"ligne sans format\n"), "bad.txt")})
+    assert r.status_code == 400 and "format TXT" in r.json["error"]
+
+
+def test_page_404_personnalisee(client, login):
+    r = client.get("/page-qui-nexiste-pas")
+    assert r.status_code == 404 and "Page introuvable" in r.get_data(as_text=True)
+    api = client.get("/api/route-inconnue")
+    assert api.status_code == 404 and api.json["error"] == "Ressource introuvable"
+
+
+def test_fil_d_ariane(client, login):
+    login("admin")
+    html = client.get("/upload").get_data(as_text=True)
+    assert "breadcrumb" in html and "Accueil" in html
+    assert "breadcrumb-item" not in client.get("/dashboard").get_data(as_text=True)
+
+
 # ---------- Recherche et statistiques ----------
 def test_recherche_et_historique(client, login):
     login("analyste")
@@ -297,41 +336,99 @@ def test_parametres_notifications(client, login):
     assert client.put("/api/settings/notifications", json={"webhook_url": "ftp://x"}).status_code == 400
 
 
-# ---------- Ajouts : TXT, 404, fil d'Ariane ----------
-GOOD_TXT = (b"# fichier de test\n"
-            b"2026-12-07T23:15:22Z ERROR [ssh] type=auth action=login status=failure user=root ip=41.226.12.10 Failed password\n"
-            b"2026-12-07T23:16:00Z INFO [webmail] Accepted password for admin from 90.45.12.77\n")
+# ---------- Correction orthographique (« Essayez avec l'orthographe… ») ----------
+def test_suggestion_orthographe():
+    from app.services import es_service
+    assert es_service.suggest("password acepted root") == "password accepted root"
+    assert es_service.suggest("password root") is None
 
 
-def test_upload_txt_converti_en_json(client, login, tmp_path):
+def test_correction_automatique_si_aucun_resultat(client, login, monkeypatch):
+    from app.services import es_service
+    calls = []
+
+    def fake_search(args, page=1, size=20):
+        calls.append(args["q"])
+        return (0, []) if args["q"] == "acepted" else (7, [{"id": "x", "message": "Accepted password"}])
+    monkeypatch.setattr(es_service, "search", fake_search)
+    login("analyste")
+    r = client.get("/api/logs/search?q=acepted").json
+    assert r["corrected_from"] == "acepted" and r["query"] == "accepted" and r["total"] == 7
+    assert calls == ["acepted", "accepted"]
+    r = client.get("/api/logs/search?q=acepted&exact=1").json                 # « Rechercher plutôt acepted »
+    assert r["total"] == 0 and r["corrected_from"] is None
+
+
+def test_proposition_si_resultats(client, login, monkeypatch):
+    from app.services import es_service
+    monkeypatch.setattr(es_service, "search", lambda args, page=1, size=20: (3, []))
+    login("analyste")
+    r = client.get("/api/logs/search?q=acepted").json
+    assert r["did_you_mean"] == "accepted" and r["corrected_from"] is None
+
+
+# ---------- Intégration MongoDB : métadonnées, requêtes, graphiques, sauvegarde ----------
+CSV_3 = (b"timestamp,level,service,event_type,action,status,username,source_ip,resource,message\n"
+         b"2026-12-01T10:00:00Z,INFO,ssh,auth,login,success,admin,41.226.12.5,,ok\n"
+         b"2026-12-01T11:00:00Z,ERROR,erp,intrusion,xss,detected,,95.31.18.2,/login,IDS\n"
+         b"2026-12-01T12:00:00Z,INFO,vpn,auth,login,failure,root,95.31.18.2,,ko\n")
+
+
+def test_metadonnees_completes_du_fichier(client, login):
+    login("admin")
+    f = client.post("/api/files", data={"file": (io.BytesIO(CSV_3), "lot.csv")}).json
+    assert f["checksum_sha256"] and f["encoding"] == "utf-8" and f["distinct_ips"] == 2 and f["distinct_users"] == 2
+    assert f["first_event_at"] == "2026-12-01T10:00:00Z" and f["last_event_at"] == "2026-12-01T12:00:00Z"
+    assert {"value": "INFO", "count": 2} in f["level_counts"] and f["duplicate_of"] is None
+    again = client.post("/api/files", data={"file": (io.BytesIO(CSV_3), "copie.csv")}).json
+    assert again["duplicate_of"] == f["id"]                                   # même contenu détecté
+    done = client.post(f"/api/files/{f['id']}/ingest").json
+    doc = mongo_service.db.files.find_one({"filename": "lot.csv"})
+    assert done["status"] == "DONE" and doc["ingested_by"] == "admin" and doc["ingest_duration_ms"] >= 0
+
+
+def test_agregations_metadonnees(client, login):
+    login("admin")
+    client.post("/api/files", data={"file": (io.BytesIO(CSV_3), "lot.csv")})
+    client.get("/api/logs/search?q=xss")
+    client.get("/api/logs/search?q=xss")
+    login("auditeur")
+    r = client.get("/api/metadata/overview?days=30").json
+    assert r["kpis"]["files"] == 1 and r["kpis"]["logs"] == 3 and r["kpis"]["searches"] == 2
+    levels = {x["id"]: x["count"] for x in r["data"]["levels_in_files"]}
+    assert levels == {"INFO": 2, "ERROR": 1}
+    assert r["data"]["files_by_status"][0] == {"id": "VALIDATED", "count": 1}
+    assert r["data"]["top_queries"][0]["id"] == "xss" and r["data"]["top_queries"][0]["count"] == 2
+    assert r["data"]["searches_per_day"][0]["searches"] == 2
+    assert r["pipelines"]["levels_in_files"]["pipeline"][0] == {"$unwind": "$level_counts"}   # requête affichée
+    assert any(c["name"] == "files" for c in r["collections"])
+
+
+def test_explorateur_de_requetes(client, login):
+    login("admin")
+    client.post("/api/files", data={"file": (io.BytesIO(CSV_3), "lot_securite.csv")})
+    client.post("/api/files", data={"file": (io.BytesIO(b"x"), "a.txt")})
+    r = client.get("/api/metadata/files?name=securite&level=ERROR&status=validated&min_kb=0").json
+    assert r["total"] == 1 and r["results"][0]["filename"] == "lot_securite.csv"
+    assert r["query"]["level_counts.value"] == "ERROR" and r["query"]["status"] == "VALIDATED"
+    assert client.get("/api/metadata/files?name=inexistant").json["total"] == 0
+
+
+def test_schemas_et_sauvegarde(client, login):
     import json
+    import zipfile
     login("admin")
-    r = client.post("/api/files", data={"file": (io.BytesIO(GOOD_TXT), "syslog.txt")})
-    assert r.status_code == 201 and r.json["format"] == "txt" and r.json["log_count"] == 2
-    fid = r.json["id"]
-    rows = client.get(f"/api/files/{fid}/preview").json["preview"]
-    assert rows[0]["username"] == "root" and rows[0]["status"] == "failure" and rows[0]["service"] == "ssh"
-    assert rows[1]["source_ip"] == "90.45.12.77" and rows[1]["event_type"] == "auth"   # IP et type déduits du texte
-    assert client.post(f"/api/files/{fid}/ingest").json["status"] == "DONE"
-    out = tmp_path / f"upload_{fid}.json"                                            # lu par le pipeline auth-json
-    assert out.exists() and json.loads(out.read_text().splitlines()[0])["level"] == "ERROR"
-
-
-def test_upload_txt_invalide(client, login):
-    login("admin")
-    r = client.post("/api/files", data={"file": (io.BytesIO(b"ligne sans format\n"), "bad.txt")})
-    assert r.status_code == 400 and "format TXT" in r.json["error"]
-
-
-def test_page_404_personnalisee(client, login):
-    r = client.get("/page-qui-nexiste-pas")
-    assert r.status_code == 404 and "Page introuvable" in r.get_data(as_text=True)
-    api = client.get("/api/route-inconnue")
-    assert api.status_code == 404 and api.json["error"] == "Ressource introuvable"
-
-
-def test_fil_d_ariane(client, login):
-    login("admin")
-    html = client.get("/upload").get_data(as_text=True)
-    assert "breadcrumb" in html and "Accueil" in html
-    assert "breadcrumb-item" not in client.get("/dashboard").get_data(as_text=True)
+    client.post("/api/files", data={"file": (io.BytesIO(CSV_3), "lot.csv")})
+    s = client.get("/api/metadata/schema").json
+    assert "checksum_sha256" in s["files"]["schema"]["properties"] and "uploaded_at" in s["files"]["schema"]["required"]
+    r = client.get("/api/metadata/backup")
+    assert r.mimetype == "application/zip"
+    z = zipfile.ZipFile(io.BytesIO(r.data))
+    manifest = json.loads(z.read("manifest.json"))
+    assert manifest["collections"]["files"] == 1 and "users.json" not in z.namelist()   # pas de mots de passe
+    assert '"$date"' in z.read("files.json").decode()                                    # JSON étendu MongoDB
+    login("analyste")
+    assert client.get("/api/metadata/overview").status_code == 403
+    assert client.get("/metadata").status_code == 403
+    login("auditeur")
+    assert client.get("/metadata").status_code == 200 and client.get("/api/metadata/backup").status_code == 403

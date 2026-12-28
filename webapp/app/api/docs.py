@@ -46,7 +46,7 @@ SPEC = {
                                              "503": {"description": "Un service est indisponible"}})},
         "/api/files": {
             "get": op("Liste des fichiers importés", "admin", "Fichiers",
-                      [("status", "query", "VALIDATED, INGESTING, DONE, ERROR"), ("format", "query", "csv ou json"),
+                      [("status", "query", "VALIDATED, INGESTING, DONE, ERROR"), ("format", "query", "csv, json ou txt"),
                        ("sort", "query", "uploaded_at, filename, size, log_count"), ("order", "query", "asc ou desc")]),
             "post": op("Upload d'un fichier CSV ou JSON avec validation", "admin", "Fichiers", body={
                 "multipart/form-data": {"schema": {"type": "object", "properties": {
@@ -59,6 +59,7 @@ SPEC = {
                                               [("id", "path", "Identifiant du fichier")])},
         "/api/logs/search": {"get": op("Recherche plein texte multi-critères, paginée, avec surlignage", "analyste, admin", "Logs",
                                        SEARCH_PARAMS + [("sort", "query", "date, level, service, type ou ip"),
+                                                        ("exact", "query", "1 = pas de correction orthographique automatique"),
                                                         ("order", "query", "asc ou desc"),
                                                         ("page", "query", "Numéro de page"),
                                                         ("size", "query", "Résultats par page (100 max)")])},
@@ -102,6 +103,18 @@ SPEC = {
             "put": op("Modification des notifications", "admin", "Configuration", body=json_body(
                 {"webhook_type": "slack", "webhook_url": "https://hooks.slack.com/services/...",
                  "email_to_l2": "soc-lead@security.local", "escalation_l2_min": 15, "escalation_l3_min": 60}))},
+        "/api/metadata/overview": {"get": op("Statistiques MongoDB par agrégation (fichiers, recherches, collections)",
+                                             "auditeur, admin", "Métadonnées", [("days", "query", "Période en jours (30 par défaut)")])},
+        "/api/metadata/files": {"get": op("Explorateur des métadonnées de fichiers (renvoie le filtre MongoDB utilisé)",
+                                          "auditeur, admin", "Métadonnées",
+                                          [("status", "query", "VALIDATED, INGESTING, DONE, ERROR"), ("format", "query", "csv, json ou txt"),
+                                           ("uploaded_by", "query", "Utilisateur"), ("name", "query", "Partie du nom du fichier"),
+                                           ("level", "query", "Fichiers contenant ce niveau"), ("duplicates", "query", "1 = doublons seulement"),
+                                           ("from", "query", "Importé après (ISO 8601)"), ("to", "query", "Importé avant"),
+                                           ("min_kb", "query", "Taille minimale (Ko)"), ("max_kb", "query", "Taille maximale (Ko)"),
+                                           ("sort", "query", "uploaded_at, filename, size, log_count"), ("order", "query", "asc ou desc")])},
+        "/api/metadata/schema": {"get": op("Schémas $jsonSchema et index des collections de métadonnées", "auditeur, admin", "Métadonnées")},
+        "/api/metadata/backup": {"get": op("Sauvegarde des collections MongoDB (zip JSON)", "admin", "Métadonnées")},
         "/api/users": {
             "get": op("Liste des utilisateurs", "admin", "Utilisateurs"),
             "post": op("Création d'un utilisateur", "admin", "Utilisateurs", body=json_body(
