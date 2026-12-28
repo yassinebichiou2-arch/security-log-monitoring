@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Métadonnées MongoDB{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+  <span class="text-muted small">Période :</span>
+  <select id="days" class="form-select form-select-sm w-auto"><option value="7">7 jours</option><option value="30" selected>30 jours</option>
+    <option value="90">90 jours</option><option value="365">1 an</option></select>
+  <button id="refresh" class="btn btn-sm btn-outline-primary"><i class="bi bi-arrow-repeat"></i> Actualiser</button>
+  {% if g.user.role == "admin" %}
+  <a href="/api/metadata/backup" class="btn btn-sm btn-success ms-auto"><i class="bi bi-cloud-download"></i> Sauvegarder MongoDB (zip JSON)</a>
+  {% endif %}
+</div>
+
+<div class="row g-3 mb-3">
+  {% for id, label, icon, color in [("k_files","Fichiers importés","bi-files","primary"),("k_logs","Logs importés","bi-list-ul","info"),
+                                     ("k_size","Volume total","bi-hdd","secondary"),("k_err","Fichiers en erreur","bi-x-octagon","danger"),
+                                     ("k_dup","Doublons détectés","bi-copy","warning"),("k_search","Recherches","bi-search","primary"),
+                                     ("k_zero","Sans résultat","bi-emoji-frown","danger"),("k_users","Utilisateurs actifs","bi-people","success")] %}
+  <div class="col-6 col-xl-3"><div class="card kpi-card"><div class="card-body py-2 d-flex justify-content-between align-items-center">
+    <div><div class="kpi-label">{{ label }}</div><div class="fs-4 fw-semibold" id="{{ id }}">…</div></div>
+    <i class="bi {{ icon }} fs-2 text-{{ color }} opacity-50"></i></div></div></div>
+  {% endfor %}
+</div>
+
+<div class="row g-3 mb-3">
+  {% macro chart_card(id, title, pipe, cols="col-lg-6") %}
+  <div class="{{ cols }}"><div class="card h-100"><div class="card-body">
+    <div class="d-flex justify-content-between align-items-center"><h2 class="h6 mb-0">{{ title }}</h2>
+      <button class="btn btn-sm btn-link p-0" data-pipe="{{ pipe }}"><i class="bi bi-code-slash"></i> Requête MongoDB</button></div>
+    <canvas id="{{ id }}" class="mt-2" height="150"></canvas></div></div></div>
+  {% endmacro %}
+  {{ chart_card("c_files_day", "Fichiers et logs importés par jour", "files_per_day", "col-lg-8") }}
+  {{ chart_card("c_status", "Statut des fichiers", "files_by_status", "col-lg-4") }}
+  {{ chart_card("c_levels", "Niveaux de gravité dans les fichiers importés", "levels_in_files", "col-lg-4") }}
+  {{ chart_card("c_format", "Format des fichiers (nombre et volume)", "files_by_format", "col-lg-4") }}
+  {{ chart_card("c_users", "Recherches par utilisateur", "searches_by_user", "col-lg-4") }}
+  {{ chart_card("c_search_day", "Recherches par jour et nombre moyen de résultats", "searches_per_day", "col-12") }}
+</div>
+
+<div class="row g-3 mb-3">
+  {% for id, title, pipe, head in [("t_uploaders","Top des utilisateurs qui importent","top_uploaders","<th>Utilisateur</th><th class='text-end'>Fichiers</th><th class='text-end'>Logs</th><th class='text-end'>Volume</th>"),
+                                  ("t_queries","Top 10 des recherches","top_queries","<th>Texte</th><th class='text-end'>Fois</th><th class='text-end'>Résultats moy.</th>"),
+                                  ("t_zero","Recherches sans résultat","zero_result_queries","<th>Texte</th><th class='text-end'>Fois</th><th>Dernière</th>")] %}
+  <div class="col-lg-4"><div class="card h-100"><div class="card-body">
+    <div class="d-flex justify-content-between align-items-center"><h2 class="h6 mb-0">{{ title }}</h2>
+      <button class="btn btn-sm btn-link p-0" data-pipe="{{ pipe }}"><i class="bi bi-code-slash"></i></button></div>
+    <table class="table table-sm small mt-2 mb-0"><thead><tr>{{ head|safe }}</tr></thead><tbody id="{{ id }}"></tbody></table>
+  </div></div></div>
+  {% endfor %}
+</div>
+
+<div class="card mb-3"><div class="card-body">
+  <h2 class="h6">Explorateur de métadonnées (requêtes sur la collection <code>files</code>)</h2>
+  <form id="explore" class="row g-2 align-items-end">
+    <div class="col-6 col-md-2"><label class="form-label small">Nom contient</label><input name="name" class="form-control form-control-sm" placeholder="upload"></div>
+    <div class="col-6 col-md-2"><label class="form-label small">Statut</label><select name="status" class="form-select form-select-sm">
+      <option value="">Tous</option><option>VALIDATED</option><option>INGESTING</option><option>DONE</option><option>ERROR</option></select></div>
+    <div class="col-6 col-md-1"><label class="form-label small">Format</label><select name="format" class="form-select form-select-sm">
+      <option value="">Tous</option><option>csv</option><option>json</option></select></div>
+    <div class="col-6 col-md-1"><label class="form-label small">Importé par</label><input name="uploaded_by" class="form-control form-control-sm" placeholder="admin"></div>
+    <div class="col-6 col-md-1"><label class="form-label small">Contient niveau</label><select name="level" class="form-select form-select-sm">
+      <option value="">—</option><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option><option>CRITICAL</option></select></div>
+    <div class="col-6 col-md-2"><label class="form-label small">Taille (Ko)</label><div class="input-group input-group-sm">
+      <input name="min_kb" type="number" min="0" class="form-control" placeholder="min"><input name="max_kb" type="number" min="0" class="form-control" placeholder="max"></div></div>
+    <div class="col-6 col-md-2"><label class="form-label small">Trier par</label><div class="input-group input-group-sm">
+      <select name="sort" class="form-select"><option value="uploaded_at">Date</option><option value="size">Taille</option>
+        <option value="log_count">Nb logs</option><option value="error_count">Erreurs</option><option value="filename">Nom</option></select>
+      <select name="order" class="form-select"><option value="desc">↓</option><option value="asc">↑</option></select></div></div>
+    <div class="col-6 col-md-1"><div class="form-check"><input class="form-check-input" type="checkbox" name="duplicates" value="1" id="dup">
+      <label class="form-check-label small" for="dup">Doublons</label></div></div>
+    <div class="col-12 d-flex gap-2"><button class="btn btn-primary btn-sm"><i class="bi bi-funnel"></i> Exécuter la requête</button>
+      <button type="reset" class="btn btn-outline-secondary btn-sm">Réinitialiser</button></div>
+  </form>
+  <div class="row g-3 mt-1">
+    <div class="col-lg-4"><div class="small text-muted mb-1">Requête MongoDB générée :</div>
+      <pre id="mongoQuery" class="bg-dark text-light p-2 rounded small mb-0" style="min-height:120px"></pre></div>
+    <div class="col-lg-8"><div class="small text-muted mb-1"><span id="exploreTotal">0</span> fichier(s)</div>
+      <div class="table-responsive" style="max-height:340px"><table class="table table-sm table-hover align-middle small mb-0">
+        <thead class="sticky-top bg-white"><tr><th>Fichier</th><th>Statut</th><th class="text-end">Logs</th><th class="text-end">Taille</th>
+          <th>Niveaux</th><th>Période des logs</th><th>Par</th><th>Importé le</th><th></th></tr></thead>
+        <tbody id="exploreRows"></tbody></table></div></div>
+  </div>
+</div></div>
+
+<div class="row g-3">
+  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Collections de la base <code>logs_monitoring</code></h2>
+    <table class="table table-sm small mb-0"><thead><tr><th>Collection</th><th class="text-end">Documents</th><th class="text-end">Taille</th><th class="text-end">Index</th></tr></thead>
+      <tbody id="t_collections"></tbody></table></div></div></div>
+  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
+    <div class="d-flex justify-content-between align-items-center mb-2"><h2 class="h6 mb-0">Schémas MongoDB ($jsonSchema)</h2>
+      <select id="schemaSel" class="form-select form-select-sm w-auto"><option>files</option><option>searches</option></select></div>
+    <div id="schemaInfo" class="small mb-1"></div>
+    <pre id="schema" class="bg-light p-2 rounded small mb-0" style="max-height:320px;overflow:auto"></pre></div></div></div>
+</div>
+
+<div class="modal fade" id="pipeModal" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Requête d'agrégation MongoDB</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body"><pre id="pipeText" class="bg-dark text-light p-3 rounded small mb-0"></pre></div></div></div></div>
+<div class="modal fade" id="fileModal" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Document MongoDB du fichier</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body"><pre id="fileText" class="bg-light p-3 rounded small mb-0"></pre></div></div></div></div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script>
+const charts = {}, COLORS = ["#2563eb", "#16a34a", "#dc2626", "#d97706", "#7c3aed", "#0891b2", "#6b7280"];
+const LEVEL_COLOR = { DEBUG: "#6b7280", INFO: "#16a34a", WARNING: "#d97706", ERROR: "#dc2626", CRITICAL: "#7c3aed" };
+const STATUS_BADGE = { DONE: "success", VALIDATED: "primary", INGESTING: "warning text-dark", ERROR: "danger" };
+const STATUS_COLOR = { DONE: "#16a34a", VALIDATED: "#2563eb", INGESTING: "#d97706", ERROR: "#dc2626" };
+const fmtSize = b => b == null ? "-" : b < 1024 ? b + " o" : b < 1048576 ? (b / 1024).toFixed(1) + " Ko" : (b / 1048576).toFixed(1) + " Mo";
+let overview = null, files = [];
+
+function draw(id, config) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), config);
+}
+const noLegend = { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } };
+
+async function loadOverview() {
+  overview = await api("/api/metadata/overview?days=" + document.getElementById("days").value);
+  const k = overview.kpis, d = overview.data;
+  const set = (id, v) => document.getElementById(id).textContent = v;
+  set("k_files", fmtNum(k.files)); set("k_logs", fmtNum(k.logs)); set("k_size", fmtSize(k.size));
+  set("k_err", fmtNum(k.files_error)); set("k_dup", fmtNum(k.duplicates)); set("k_search", fmtNum(k.searches));
+  set("k_zero", fmtNum(k.zero_results)); set("k_users", fmtNum(k.users_searching));
+
+  draw("c_files_day", { data: { labels: d.files_per_day.map(x => x.id), datasets: [
+      { type: "bar", label: "Fichiers", data: d.files_per_day.map(x => x.files), backgroundColor: "#2563eb", yAxisID: "y" },
+      { type: "line", label: "Logs", data: d.files_per_day.map(x => x.logs), borderColor: "#16a34a", tension: .3, yAxisID: "y1" }] },
+    options: { scales: { y: { beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: "fichiers" } },
+                         y1: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "logs" } } } } });
+  draw("c_status", { type: "doughnut", data: { labels: d.files_by_status.map(x => x.id),
+      datasets: [{ data: d.files_by_status.map(x => x.count), backgroundColor: d.files_by_status.map(x => STATUS_COLOR[x.id] || "#6b7280") }] },
+    options: { plugins: { legend: { position: "bottom" } } } });
+  draw("c_levels", { type: "bar", data: { labels: d.levels_in_files.map(x => x.id),
+      datasets: [{ data: d.levels_in_files.map(x => x.count), backgroundColor: d.levels_in_files.map(x => LEVEL_COLOR[x.id] || "#6b7280") }] }, options: noLegend });
+  draw("c_format", { type: "doughnut", data: { labels: d.files_by_format.map(x => `${x.id} (${fmtSize(x.size)})`),
+      datasets: [{ data: d.files_by_format.map(x => x.count), backgroundColor: COLORS }] }, options: { plugins: { legend: { position: "bottom" } } } });
+  draw("c_users", { type: "bar", data: { labels: d.searches_by_user.map(x => x.id),
+      datasets: [{ data: d.searches_by_user.map(x => x.searches), backgroundColor: "#7c3aed" }] }, options: noLegend });
+  draw("c_search_day", { data: { labels: d.searches_per_day.map(x => x.id), datasets: [
+      { type: "bar", label: "Recherches", data: d.searches_per_day.map(x => x.searches), backgroundColor: "#0891b2", yAxisID: "y" },
+      { type: "line", label: "Résultats moyens", data: d.searches_per_day.map(x => Math.round(x.avg_results || 0)), borderColor: "#d97706", tension: .3, yAxisID: "y1" }] },
+    options: { scales: { y: { beginAtZero: true, ticks: { precision: 0 } }, y1: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false } } } } });
+
+  const empty = n => `<tr><td colspan="${n}" class="text-muted">Aucune donnée</td></tr>`;
+  document.getElementById("t_uploaders").innerHTML = d.top_uploaders.map(x =>
+    `<tr><td>${esc(x.id)}</td><td class="text-end">${x.files}</td><td class="text-end">${fmtNum(x.logs)}</td><td class="text-end">${fmtSize(x.size)}</td></tr>`).join("") || empty(4);
+  document.getElementById("t_queries").innerHTML = d.top_queries.map(x =>
+    `<tr><td><a href="/search?q=${encodeURIComponent(x.id)}"><code>${esc(x.id)}</code></a></td><td class="text-end">${x.count}</td><td class="text-end">${fmtNum(Math.round(x.avg_results))}</td></tr>`).join("") || empty(3);
+  document.getElementById("t_zero").innerHTML = d.zero_result_queries.map(x =>
+    `<tr><td><code>${esc(x.id)}</code></td><td class="text-end">${x.count}</td><td class="text-nowrap">${fmtDate(x.last)}</td></tr>`).join("") || empty(3);
+  document.getElementById("t_collections").innerHTML = overview.collections.map(c =>
+    `<tr><td><code>${esc(c.name)}</code></td><td class="text-end">${fmtNum(c.count)}</td><td class="text-end">${fmtSize(c.size)}</td><td class="text-end">${c.indexes ?? "-"}</td></tr>`).join("");
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-pipe]"); if (!b || !overview) return;
+  const p = overview.pipelines[b.dataset.pipe];
+  document.getElementById("pipeText").textContent = `db.${p.collection}.aggregate(${JSON.stringify(p.pipeline, null, 2)})`;
+  bootstrap.Modal.getOrCreateInstance(document.getElementById("pipeModal")).show();
+});
+
+const exploreForm = document.getElementById("explore");
+async function explore() {
+  const p = new URLSearchParams();
+  for (const [k, v] of new FormData(exploreForm)) if (v) p.set(k, v);
+  const r = await api("/api/metadata/files?" + p);
+  files = r.results;
+  document.getElementById("mongoQuery").textContent =
+    `db.files.find(${JSON.stringify(r.query, null, 2)})\n  .sort(${JSON.stringify(r.sort)})\n  .limit(${r.limit})`;
+  document.getElementById("exploreTotal").textContent = r.total;
+  document.getElementById("exploreRows").innerHTML = files.map((f, i) => `<tr>
+    <td>${esc(f.filename)}${f.duplicate_of ? ' <span class="badge bg-warning text-dark">doublon</span>' : ""}</td>
+    <td><span class="badge bg-${STATUS_BADGE[f.status] || "secondary"}">${f.status}</span></td>
+    <td class="text-end">${fmtNum(f.log_count)}</td><td class="text-end">${fmtSize(f.size)}</td>
+    <td>${(f.level_counts || []).map(l => `<span class="badge" style="background:${LEVEL_COLOR[l.value] || "#6b7280"}">${esc(l.value)} ${l.count}</span>`).join(" ")}</td>
+    <td class="text-nowrap">${f.first_event_at ? fmtDate(f.first_event_at) + " → " + fmtDate(f.last_event_at) : "-"}</td>
+    <td>${esc(f.uploaded_by)}</td><td class="text-nowrap">${fmtDate(f.uploaded_at)}</td>
+    <td><button class="btn btn-link btn-sm p-0" data-file="${i}" title="Document complet"><i class="bi bi-braces"></i></button></td></tr>`).join("")
+    || `<tr><td colspan="9" class="text-muted">Aucun fichier ne correspond à la requête</td></tr>`;
+}
+exploreForm.addEventListener("submit", e => { e.preventDefault(); explore().catch(err => toast(err.message, "danger")); });
+exploreForm.addEventListener("reset", () => setTimeout(() => explore(), 0));
+document.getElementById("exploreRows").addEventListener("click", e => {
+  const b = e.target.closest("[data-file]"); if (!b) return;
+  document.getElementById("fileText").textContent = JSON.stringify(files[b.dataset.file], null, 2);
+  bootstrap.Modal.getOrCreateInstance(document.getElementById("fileModal")).show();
+});
+
+let schemas = {};
+function showSchema() {
+  const s = schemas[document.getElementById("schemaSel").value]; if (!s) return;
+  document.getElementById("schemaInfo").innerHTML =
+    `Validateur ${s.validator_active ? '<span class="badge bg-success">actif</span>' : '<span class="badge bg-secondary">non actif</span>'}
+     · Index : ${s.indexes.map(i => `<code>${esc(i)}</code>`).join(", ")}`;
+  document.getElementById("schema").textContent = JSON.stringify(s.schema, null, 2);
+}
+document.getElementById("schemaSel").addEventListener("change", showSchema);
+document.getElementById("days").addEventListener("change", () => loadOverview().catch(e => toast(e.message, "danger")));
+document.getElementById("refresh").onclick = () => Promise.all([loadOverview(), explore()]).catch(e => toast(e.message, "danger"));
+Promise.all([loadOverview(), explore(), api("/api/metadata/schema").then(s => { schemas = s; showSchema(); })])
+  .catch(e => toast(e.message, "danger"));
+</script>
+{% endblock %}

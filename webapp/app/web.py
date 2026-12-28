@@ -17,6 +17,7 @@ NAV = [
     ("web.live", "Live logs", "bi-activity", ("analyste", "admin")),
     ("web.history", "Historique", "bi-clock-history", ("analyste", "admin")),
     ("web.administration", "Administration", "bi-gear", ("admin",)),
+    ("web.metadata", "Métadonnées", "bi-database", ("auditeur", "admin")),
     ("web.compliance", "Conformité", "bi-file-earmark-check", ("auditeur", "admin")),
 ]
 
@@ -90,6 +91,12 @@ def history():
 @page("admin")
 def administration():
     return render_template("admin.html")
+
+
+@web.get("/metadata")
+@page("auditeur", "admin")
+def metadata():
+    return render_template("metadata.html")
 
 
 @web.get("/compliance")

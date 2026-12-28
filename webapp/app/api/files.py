@@ -1,8 +1,11 @@
 import csv
+import hashlib
 import io
 import json
 import os
 import shutil
+import time
+from collections import Counter
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -18,7 +21,7 @@ from ..services import mongo_service
 FIELDS = ["timestamp", "level", "service", "event_type", "action", "status",
           "username", "source_ip", "resource", "message"]
 REQUIRED = {"timestamp", "level", "event_type", "source_ip"}
-LEVELS = {"INFO", "WARNING", "ERROR", "CRITICAL"}
+LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
 def _serialize(doc):
@@ -39,9 +42,10 @@ def _check_row(row, n):
     return None
 
 
-def validate(content, fmt):
-    """Vérifie le fichier et renvoie (nombre_de_logs, liste_d_erreurs)."""
+def validate(content, fmt, rows=None):
+    """Vérifie le fichier et renvoie (nombre_de_logs, liste_d_erreurs). Les lignes valides vont dans `rows`."""
     errors, count = [], 0
+    rows = rows if rows is not None else []
     if fmt == "csv":
         reader = csv.DictReader(io.StringIO(content))
         if reader.fieldnames != FIELDS:   # le pipeline Logstash lit les colonnes dans cet ordre
@@ -51,6 +55,8 @@ def validate(content, fmt):
             err = _check_row(row, n)
             if err:
                 errors.append(err)
+            else:
+                rows.append(row)
     else:
         for n, line in enumerate(content.splitlines(), start=1):
             if not line.strip():
@@ -61,12 +67,36 @@ def validate(content, fmt):
             except json.JSONDecodeError:
                 errors.append(f"ligne {n} : JSON invalide")
                 continue
-            err = _check_row(row, n)
+            err = _check_row(row, n) if isinstance(row, dict) else f"ligne {n} : objet JSON attendu"
             if err:
                 errors.append(err)
+            else:
+                rows.append(row)
     if count == 0:
         errors.append("le fichier ne contient aucun log")
     return count, errors[:20]
+
+
+def _counts(rows, field):
+    """[{"value": "INFO", "count": 12}, ...] : format tableau, facile à agréger dans MongoDB ($unwind)."""
+    return [{"value": k, "count": v} for k, v in Counter(r.get(field) or "-" for r in rows).most_common()]
+
+
+def profile(rows, raw, content):
+    """Métadonnées détaillées d'un fichier de logs, enregistrées dans la collection files."""
+    dates = sorted(r["timestamp"] for r in rows if r.get("timestamp"))
+    return {
+        "checksum_sha256": hashlib.sha256(raw).hexdigest(),
+        "encoding": "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8",
+        "line_count": content.count("\n") + (0 if content.endswith("\n") else 1),
+        "first_event_at": dates[0] if dates else None,
+        "last_event_at": dates[-1] if dates else None,
+        "level_counts": _counts(rows, "level"),
+        "event_type_counts": _counts(rows, "event_type"),
+        "service_counts": _counts(rows, "service"),
+        "distinct_ips": len({r.get("source_ip") for r in rows if r.get("source_ip")}),
+        "distinct_users": len({r.get("username") for r in rows if r.get("username")}),
+    }
 
 
 @api.post("/files")
@@ -88,13 +118,18 @@ def upload_file():
     except UnicodeDecodeError:
         return jsonify(error="Le fichier doit être encodé en UTF-8"), 400
 
-    count, errors = validate(content, fmt)
+    rows = []
+    count, errors = validate(content, fmt, rows)
+    meta = profile(rows, raw, content)
+    twin = mongo_service.db.files.find_one({"checksum_sha256": meta["checksum_sha256"]}, {"_id": 1})
     doc = {
-        "filename": name, "format": fmt, "size": len(raw),
+        "filename": name, "original_filename": f.filename, "format": fmt, "size": len(raw),
         "status": "ERROR" if errors else "VALIDATED",
-        "log_count": count, "uploaded_by": g.user["username"],
+        "log_count": count, "error_count": len(errors), "uploaded_by": g.user["username"],
         "uploaded_at": datetime.now(timezone.utc),
         "error": "; ".join(errors) if errors else None,
+        "duplicate_of": str(twin["_id"]) if twin else None,     # même contenu déjà importé
+        **meta,
     }
     doc_id = mongo_service.db.files.insert_one(doc).inserted_id
     audit("UPLOAD_FILE", name, {"status": doc["status"], "log_count": count})
@@ -141,12 +176,15 @@ def ingest_file(file_id):
     dst = os.path.join(current_app.config["LOGS_INPUT_DIR"], f"upload_{doc['_id']}.{doc['format']}")
     files = mongo_service.db.files
     files.update_one({"_id": doc["_id"]}, {"$set": {"status": "INGESTING"}})
+    started = time.perf_counter()
     try:
         shutil.move(src, dst)   # Filebeat détecte le nouveau fichier et l'envoie à Logstash
     except OSError as e:
         files.update_one({"_id": doc["_id"]}, {"$set": {"status": "ERROR", "error": str(e)}})
         return jsonify(error=f"Copie impossible : {e}"), 500
-    files.update_one({"_id": doc["_id"]}, {"$set": {"status": "DONE", "ingested_at": datetime.now(timezone.utc)}})
+    files.update_one({"_id": doc["_id"]}, {"$set": {
+        "status": "DONE", "ingested_at": datetime.now(timezone.utc), "ingested_by": g.user["username"],
+        "ingest_duration_ms": round((time.perf_counter() - started) * 1000, 1)}})
     audit("INGEST_FILE", doc["filename"], {"log_count": doc["log_count"]})
     return jsonify(message="Fichier transmis à Filebeat pour indexation", status="DONE", path=dst)
 

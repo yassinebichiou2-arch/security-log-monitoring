@@ -1,5 +1,6 @@
 import csv
 import io
+import time
 from datetime import datetime, timezone
 
 from flask import Response, g, jsonify, request
@@ -25,6 +26,7 @@ def search_logs():
     sort_args = {k: request.args[k] for k in SORT_ARGS if request.args.get(k)}
     page = max(int(request.args.get("page", 1)), 1)
     size = min(max(int(request.args.get("size", 20)), 1), 100)
+    started = time.perf_counter()
     total, hits = es_service.search({**args, **sort_args}, page, size)
     # Correction orthographique : 0 résultat -> on cherche automatiquement le mot corrigé (comme Google),
     # sinon on propose seulement « Essayez avec l'orthographe… ». exact=1 force la requête d'origine.
@@ -44,6 +46,8 @@ def search_logs():
         "user_id": g.user["user_id"], "username": g.user["username"],
         "query": args.pop("q", ""), "filters": args,
         "result_count": total, "created_at": datetime.now(timezone.utc),
+        "page": page, "sort": sort_args.get("sort"), "corrected_from": corrected_from,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
     })
     return jsonify(total=total, page=page, size=size, results=hits, query=query_used,
                    corrected_from=corrected_from, did_you_mean=did_you_mean)
