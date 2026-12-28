@@ -11,5 +11,11 @@ filebeat.inputs:
       - /logs_input/*.csv
     fields:
       log_format: csv
-output.logstash:
-  hosts: ["logstash:5044"]
+output.kafka:
+  hosts: ["kafka:9092"]
+  topic: "logs-security"
+  partition.round_robin:
+    reachable_only: false
+  required_acks: 1
+  compression: gzip
+  max_message_bytes: 1000000
