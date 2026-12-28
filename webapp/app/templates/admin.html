@@ -1,39 +1,252 @@
 {% extends "base.html" %}
 {% block title %}Administration{% endblock %}
 {% block content %}
-<div class="row g-3">
-  <div class="col-12"><div class="card"><div class="card-body">
-    <h2 class="h6">Utilisateurs et rôles</h2>
-    <form id="userForm" class="row g-2 mb-3">
-      <div class="col-md-3"><input name="username" class="form-control form-control-sm" placeholder="Identifiant" required></div>
-      <div class="col-md-3"><input name="email" type="email" class="form-control form-control-sm" placeholder="Email"></div>
-      <div class="col-md-2"><input name="password" type="password" class="form-control form-control-sm" placeholder="Mot de passe (8+)" minlength="8" required></div>
-      <div class="col-md-2"><select name="role" class="form-select form-select-sm"><option>analyste</option><option>auditeur</option><option>admin</option></select></div>
-      <div class="col-md-2"><button class="btn btn-primary btn-sm w-100"><i class="bi bi-person-plus"></i> Créer</button></div>
-    </form>
+<ul class="nav nav-pills mb-3" id="adminTabs">
+  <li class="nav-item"><a class="nav-link active" data-bs-toggle="pill" href="#tabRules"><i class="bi bi-sliders"></i> Règles d'alerte</a></li>
+  <li class="nav-item"><a class="nav-link" data-bs-toggle="pill" href="#tabNotif"><i class="bi bi-send"></i> Notifications et escalade</a></li>
+  <li class="nav-item"><a class="nav-link" data-bs-toggle="pill" href="#tabUsers"><i class="bi bi-people"></i> Utilisateurs</a></li>
+  <li class="nav-item"><a class="nav-link" data-bs-toggle="pill" href="#tabCountries"><i class="bi bi-globe"></i> Pays autorisés</a></li>
+</ul>
+<div class="tab-content">
+<!-- ================= Règles d'alerte ================= -->
+<div class="tab-pane fade show active" id="tabRules">
+  <div class="card mb-3"><div class="card-body">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <h2 class="h6 mb-0">Règles d'alerte</h2>
+      <button class="btn btn-primary btn-sm" id="newRule"><i class="bi bi-plus-lg"></i> Nouvelle règle</button>
+    </div>
     <div class="table-responsive"><table class="table table-sm align-middle mb-0">
-      <thead><tr><th>Identifiant</th><th>Email</th><th>Rôle</th><th>Actif</th><th>Créé le</th></tr></thead>
-      <tbody id="users"></tbody></table></div>
-  </div></div></div>
-  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
-    <h2 class="h6">Pays autorisés (liste blanche)</h2>
-    <p class="small text-muted">Une connexion réussie depuis un autre pays déclenche une alerte CRITICAL. Un pays par ligne : <code>CODE ISO;Nom</code>.</p>
-    <textarea id="countries" class="form-control font-monospace mb-2" rows="6"></textarea>
-    <button id="saveCountries" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> Enregistrer</button>
-  </div></div></div>
-  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
-    <h2 class="h6">Règles d'alerte</h2>
-    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
-      <thead><tr><th>Règle</th><th>Seuil</th><th>Fenêtre (min)</th><th>Gravité</th><th>Active</th><th></th></tr></thead>
+      <thead><tr><th>Règle</th><th>Type</th><th>Condition</th><th>Fenêtre</th><th>Gravité</th><th>Cooldown</th><th>Active</th><th></th></tr></thead>
       <tbody id="rules"></tbody></table></div>
-  </div></div></div>
+  </div></div>
+  <div class="card d-none" id="ruleCard"><div class="card-body">
+    <h2 class="h6" id="ruleTitle">Nouvelle règle</h2>
+    <form id="ruleForm" class="row g-2">
+      <input type="hidden" name="rule_id">
+      <div class="col-md-5"><label class="form-label small">Nom de l'alerte</label><input name="name" class="form-control form-control-sm" required></div>
+      <div class="col-md-7"><label class="form-label small">Description</label><input name="description" class="form-control form-control-sm"></div>
+      <div class="col-md-4"><label class="form-label small">Condition de déclenchement</label>
+        <select name="type" class="form-select form-select-sm">
+          <option value="THRESHOLD">Seuil numérique (nombre de logs &gt; seuil)</option>
+          <option value="PATTERN">Motif de texte (regex)</option>
+          <option value="SILENCE">Absence de logs (silence alarm)</option>
+          <option value="ANOMALY">Anomalie de volume</option>
+          <option value="BRUTE_FORCE">Brute force (blocage d'IP)</option>
+          <option value="COUNTRY">Pays non autorisé</option></select></div>
+      <div class="col-6 col-md-2"><label class="form-label small" id="thrLabel">Seuil</label><input name="threshold" type="number" min="0" step="any" class="form-control form-control-sm" value="10"></div>
+      <div class="col-6 col-md-2"><label class="form-label small">Fenêtre</label>
+        <select name="window_min" class="form-select form-select-sm"><option value="5">5 min</option><option value="15" selected>15 min</option>
+          <option value="60">1 heure</option><option value="1440">24 heures</option></select></div>
+      <div class="col-6 col-md-2"><label class="form-label small">Gravité</label>
+        <select name="severity" class="form-select form-select-sm"><option>LOW</option><option>MEDIUM</option><option selected>HIGH</option><option>CRITICAL</option></select></div>
+      <div class="col-6 col-md-2"><label class="form-label small">Cooldown (min)</label><input name="cooldown_min" type="number" min="0" class="form-control form-control-sm" value="30"></div>
+      <div class="col-md-4" id="groupCol"><label class="form-label small">Regrouper par (un incident par valeur)</label>
+        <select name="group_by" class="form-select form-select-sm"><option value="">— aucun —</option><option>source_ip</option><option>username</option>
+          <option>service</option><option>event_type</option><option>level</option><option>geo.country_iso</option><option>action</option></select></div>
+      <div class="col-md-8" id="patternCol"><label class="form-label small">Motif regex appliqué au message</label>
+        <input name="pattern" class="form-control form-control-sm font-monospace" placeholder="ex : sql_injection|union\s+select"></div>
+      <div class="col-12">
+        <div class="d-flex justify-content-between align-items-end">
+          <label class="form-label small mb-1">Requête Elasticsearch (Query DSL, JSON) : quels logs la règle surveille</label>
+          <div class="btn-group btn-group-sm mb-1">
+            <button type="button" class="btn btn-outline-secondary" data-ex='{"terms": {"level": ["ERROR", "CRITICAL"]}}'>Erreurs</button>
+            <button type="button" class="btn btn-outline-secondary" data-ex='{"term": {"event_type": "intrusion"}}'>Intrusions</button>
+            <button type="button" class="btn btn-outline-secondary" data-ex='{"bool": {"filter": [{"term": {"event_type": "auth"}}, {"term": {"status": "failure"}}]}}'>Échecs auth</button>
+            <button type="button" class="btn btn-outline-secondary" data-ex='{"term": {"service": "firewall"}}'>Pare-feu</button>
+            <button type="button" class="btn btn-outline-secondary" id="formatQuery"><i class="bi bi-braces"></i> Formater</button>
+          </div>
+        </div>
+        <textarea name="query" rows="5" class="form-control font-monospace small" placeholder='{"term": {"level": "ERROR"}}   (vide = tous les logs)'></textarea>
+        <div class="small text-muted mt-1 rule-help" id="ruleHelp"></div>
+      </div>
+      <div class="col-12 d-flex flex-wrap gap-2 align-items-center">
+        <div class="form-check form-switch me-3"><input class="form-check-input" type="checkbox" name="active" id="ruleActive" checked>
+          <label class="form-check-label small" for="ruleActive">Règle active</label></div>
+        <button type="button" class="btn btn-outline-primary btn-sm" id="testRule"><i class="bi bi-play-circle"></i> Tester la règle</button>
+        <button class="btn btn-primary btn-sm"><i class="bi bi-save"></i> Enregistrer</button>
+        <button type="button" class="btn btn-link btn-sm" id="cancelRule">Annuler</button>
+      </div>
+    </form>
+    <div id="testResult" class="mt-3"></div>
+  </div></div>
+</div>
+
+<!-- ================= Notifications ================= -->
+<div class="tab-pane fade" id="tabNotif">
+  <form id="notifForm" class="row g-3">
+    <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+      <h2 class="h6"><i class="bi bi-envelope"></i> Email et escalade</h2>
+      <div class="row g-2">
+        <div class="col-md-8"><label class="form-label small">Niveau 1 : alerte normale</label><input name="email_to_l1" class="form-control form-control-sm"></div>
+        <div class="col-md-4"></div>
+        <div class="col-md-8"><label class="form-label small">Niveau 2 : non résolue après…</label><input name="email_to_l2" class="form-control form-control-sm"></div>
+        <div class="col-md-4"><label class="form-label small">délai (min)</label><input name="escalation_l2_min" type="number" min="1" class="form-control form-control-sm"></div>
+        <div class="col-md-8"><label class="form-label small">Niveau 3 : non résolue après…</label><input name="email_to_l3" class="form-control form-control-sm"></div>
+        <div class="col-md-4"><label class="form-label small">délai (min)</label><input name="escalation_l3_min" type="number" min="2" class="form-control form-control-sm"></div>
+        <div class="col-12 small text-muted">À chaque niveau, la gravité augmente (niveau 3 = CRITICAL) et l'email part au destinataire du niveau.</div>
+        <div class="col-12"><label class="form-label small">Objet de l'email</label><input name="email_subject" class="form-control form-control-sm font-monospace"></div>
+        <div class="col-12"><label class="form-label small">Modèle HTML de l'email (vide = modèle par défaut)</label>
+          <textarea name="email_template" rows="6" class="form-control form-control-sm font-monospace" placeholder="<h2>Alerte $severity</h2><p>$message</p><a href='$link'>Voir les logs</a>"></textarea></div>
+      </div>
+    </div></div></div>
+    <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+      <h2 class="h6"><i class="bi bi-plug"></i> Webhook (Slack, Discord, Teams)</h2>
+      <div class="row g-2">
+        <div class="col-md-4"><label class="form-label small">Format</label>
+          <select name="webhook_type" class="form-select form-select-sm"><option value="generic">JSON personnalisé</option>
+            <option value="slack">Slack</option><option value="discord">Discord</option><option value="teams">Microsoft Teams</option></select></div>
+        <div class="col-md-8"><label class="form-label small">URL du webhook (vide = désactivé)</label>
+          <input name="webhook_url" class="form-control form-control-sm" placeholder="https://hooks.slack.com/services/..."></div>
+        <div class="col-12"><label class="form-label small">Payload JSON personnalisé (format « JSON personnalisé »)</label>
+          <textarea name="webhook_payload" rows="5" class="form-control form-control-sm font-monospace" placeholder='{"titre": "Alerte $severity", "texte": "$message", "ip": "$source_ip", "lien": "$link"}'></textarea></div>
+        <div class="col-12 small text-muted">En cas d'échec, le webhook est réessayé 3 fois (attente 1 s puis 2 s).
+          Variables disponibles : <code>$severity $rule $message $source_ip $country $username $created_at $link $escalation $occurrences</code></div>
+      </div>
+    </div></div></div>
+    <div class="col-12"><button class="btn btn-primary btn-sm"><i class="bi bi-save"></i> Enregistrer les notifications</button></div>
+  </form>
+</div>
+
+<!-- ================= Utilisateurs ================= -->
+<div class="tab-pane fade" id="tabUsers"><div class="card"><div class="card-body">
+  <h2 class="h6">Utilisateurs et rôles</h2>
+  <form id="userForm" class="row g-2 mb-3">
+    <div class="col-md-3"><input name="username" class="form-control form-control-sm" placeholder="Identifiant" required></div>
+    <div class="col-md-3"><input name="email" type="email" class="form-control form-control-sm" placeholder="Email"></div>
+    <div class="col-md-2"><input name="password" type="password" class="form-control form-control-sm" placeholder="Mot de passe (8+)" minlength="8" required></div>
+    <div class="col-md-2"><select name="role" class="form-select form-select-sm"><option>analyste</option><option>auditeur</option><option>admin</option></select></div>
+    <div class="col-md-2"><button class="btn btn-primary btn-sm w-100"><i class="bi bi-person-plus"></i> Créer</button></div>
+  </form>
+  <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+    <thead><tr><th>Identifiant</th><th>Email</th><th>Rôle</th><th>Actif</th><th>Créé le</th></tr></thead>
+    <tbody id="users"></tbody></table></div>
+</div></div></div>
+
+<!-- ================= Pays ================= -->
+<div class="tab-pane fade" id="tabCountries"><div class="card"><div class="card-body" style="max-width:560px">
+  <h2 class="h6">Pays autorisés (liste blanche)</h2>
+  <p class="small text-muted">Une connexion réussie depuis un autre pays déclenche la règle « Pays non autorisé ». Un pays par ligne : <code>CODE ISO;Nom</code>.</p>
+  <textarea id="countries" class="form-control font-monospace mb-2" rows="6"></textarea>
+  <button id="saveCountries" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> Enregistrer</button>
+</div></div></div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
-const ROLES = ["admin", "analyste", "auditeur"], SEVS = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+const ROLES = ["admin", "analyste", "auditeur"];
 const opts = (list, cur) => list.map(v => `<option ${v === cur ? "selected" : ""}>${v}</option>`).join("");
+const TYPE_LABEL = { THRESHOLD: "Seuil", PATTERN: "Regex", SILENCE: "Silence", ANOMALY: "Anomalie", BRUTE_FORCE: "Brute force", COUNTRY: "Pays" };
+const WIN = { 5: "5 min", 15: "15 min", 60: "1 h", 1440: "24 h" };
+const HELP = {
+  THRESHOLD: "Alerte si le nombre de logs correspondant à la requête dépasse le <b>seuil</b> pendant la fenêtre. Avec « Regrouper par », un incident par valeur (ex : par IP).",
+  PATTERN: "Alerte si le <b>motif regex</b> est trouvé dans le message d'au moins <b>seuil</b> logs (minimum 1) de la fenêtre.",
+  SILENCE: "Alerte si <b>aucun log</b> correspondant à la requête n'arrive pendant la fenêtre (ex : le pare-feu n'envoie plus rien).",
+  ANOMALY: "Alerte si le volume de la dernière fenêtre dépasse <b>seuil × la moyenne</b> des 24 fenêtres précédentes (seuil 3 = trois fois plus que d'habitude).",
+  BRUTE_FORCE: "Règle système : <b>seuil</b> échecs de connexion d'une même IP pendant la fenêtre → IP bloquée 24 h.",
+  COUNTRY: "Règle système : connexion réussie depuis un pays absent de la liste blanche.",
+};
+const form = document.getElementById("ruleForm"), card = document.getElementById("ruleCard");
+let rulesCache = [];
 
+function summary(r) {
+  if (r.type === "PATTERN") return `/${esc(r.pattern)}/ ≥ ${Math.max(r.threshold, 1)}`;
+  if (r.type === "SILENCE") return "0 log";
+  if (r.type === "ANOMALY") return `> ${r.threshold || 3} × moyenne`;
+  if (r.type === "COUNTRY") return "hors liste blanche";
+  return `${r.type === "BRUTE_FORCE" ? "≥" : ">"} ${r.threshold}${r.group_by ? " par " + esc(r.group_by) : ""}`;
+}
+async function loadRules() {
+  rulesCache = await api("/api/alert-rules");
+  document.getElementById("rules").innerHTML = rulesCache.map(r => `<tr>
+    <td><b>${esc(r.name)}</b><div class="small text-muted">${esc(r.description || "")}</div></td>
+    <td><span class="badge text-bg-light border">${TYPE_LABEL[r.type] || r.type}</span></td>
+    <td class="small">${summary(r)}</td><td class="small">${WIN[r.window_min] || r.window_min + " min"}</td>
+    <td>${sevBadge(r.severity)}</td><td class="small">${r.cooldown_min ?? "-"} min</td>
+    <td><div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" data-toggle="${r.id}" ${r.active ? "checked" : ""}></div></td>
+    <td class="text-end text-nowrap"><button class="btn btn-sm btn-outline-primary" data-edit="${r.id}"><i class="bi bi-pencil"></i></button>
+      ${["BRUTE_FORCE", "COUNTRY"].includes(r.type) ? "" : `<button class="btn btn-sm btn-outline-danger" data-del="${r.id}"><i class="bi bi-trash"></i></button>`}</td>
+  </tr>`).join("") || `<tr><td colspan="8" class="text-muted">Aucune règle</td></tr>`;
+}
+function updateFormFields() {
+  const t = form.type.value;
+  document.getElementById("patternCol").classList.toggle("d-none", t !== "PATTERN");
+  document.getElementById("groupCol").classList.toggle("d-none", !["THRESHOLD", "PATTERN"].includes(t));
+  document.getElementById("thrLabel").textContent = t === "ANOMALY" ? "Facteur" : t === "SILENCE" || t === "COUNTRY" ? "Seuil (non utilisé)" : "Seuil";
+  document.getElementById("ruleHelp").innerHTML = HELP[t];
+  form.type.disabled = !!form.rule_id.value && ["BRUTE_FORCE", "COUNTRY"].includes(t);
+}
+function openForm(r) {
+  form.reset(); document.getElementById("testResult").innerHTML = "";
+  form.rule_id.value = r ? r.id : "";
+  document.getElementById("ruleTitle").textContent = r ? `Modifier « ${r.name} »` : "Nouvelle règle";
+  if (r) for (const k of ["name", "description", "type", "threshold", "window_min", "severity", "cooldown_min", "group_by", "pattern", "query"])
+    if (form[k]) form[k].value = r[k] ?? "";
+  form.active.checked = r ? !!r.active : true;
+  updateFormFields(); card.classList.remove("d-none"); card.scrollIntoView({ behavior: "smooth" });
+}
+function formData() {
+  const d = Object.fromEntries(new FormData(form));
+  d.type = form.type.value;
+  ["threshold", "cooldown_min", "window_min"].forEach(k => d[k] = Number(d[k] || 0));
+  d.active = form.active.checked; delete d.rule_id;
+  return d;
+}
+form.type.addEventListener("change", updateFormFields);
+document.getElementById("newRule").onclick = () => openForm(null);
+document.getElementById("cancelRule").onclick = () => card.classList.add("d-none");
+document.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => { form.query.value = JSON.stringify(JSON.parse(b.dataset.ex), null, 2); });
+document.getElementById("formatQuery").onclick = () => {
+  try { form.query.value = form.query.value.trim() ? JSON.stringify(JSON.parse(form.query.value), null, 2) : ""; }
+  catch (e) { toast("JSON invalide : " + e.message, "danger"); }
+};
+document.getElementById("testRule").onclick = async () => {
+  const box = document.getElementById("testResult");
+  box.innerHTML = '<div class="text-muted small"><span class="spinner-border spinner-border-sm"></span> Évaluation sur les données actuelles…</div>';
+  try {
+    const r = await apiJson("/api/alert-rules/test", "POST", formData());
+    box.innerHTML = `<div class="alert ${r.triggered ? "alert-warning" : "alert-success"} py-2 mb-2">
+      <b>${r.triggered ? "La règle se déclencherait maintenant" : "La règle ne se déclencherait pas maintenant"}</b> : ${esc(r.summary)}</div>
+      ${r.findings.length ? `<ul class="small">${r.findings.map(f => `<li>${esc(f.message)}</li>`).join("")}</ul>` : ""}
+      <details class="small"><summary>Requête envoyée à Elasticsearch</summary><pre class="bg-light p-2 rounded">${esc(JSON.stringify(r.es_query, null, 2))}</pre></details>`;
+  } catch (e) { box.innerHTML = `<div class="alert alert-danger py-2">${esc(e.message)}</div>`; }
+};
+form.addEventListener("submit", async e => {
+  e.preventDefault();
+  const id = form.rule_id.value;
+  try {
+    await apiJson(id ? "/api/alert-rules/" + id : "/api/alert-rules", id ? "PUT" : "POST", formData());
+    toast("Règle enregistrée", "success"); card.classList.add("d-none"); loadRules();
+  } catch (err) { toast(err.message, "danger"); }
+});
+document.getElementById("rules").addEventListener("click", async e => {
+  const edit = e.target.closest("[data-edit]"), del = e.target.closest("[data-del]");
+  if (edit) openForm(rulesCache.find(r => r.id === edit.dataset.edit));
+  if (del && confirm("Supprimer cette règle ?")) {
+    try { await api("/api/alert-rules/" + del.dataset.del, { method: "DELETE" }); toast("Règle supprimée", "success"); loadRules(); }
+    catch (err) { toast(err.message, "danger"); }
+  }
+});
+document.getElementById("rules").addEventListener("change", async e => {
+  const t = e.target.closest("[data-toggle]"); if (!t) return;
+  try { await apiJson("/api/alert-rules/" + t.dataset.toggle, "PUT", { active: t.checked }); toast(t.checked ? "Règle activée" : "Règle désactivée", "success"); }
+  catch (err) { toast(err.message, "danger"); loadRules(); }
+});
+
+// ---------- notifications ----------
+const notifForm = document.getElementById("notifForm");
+async function loadNotif() {
+  const s = await api("/api/settings/notifications");
+  for (const [k, v] of Object.entries(s)) if (notifForm[k]) notifForm[k].value = v ?? "";
+}
+notifForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(notifForm));
+  d.escalation_l2_min = Number(d.escalation_l2_min); d.escalation_l3_min = Number(d.escalation_l3_min);
+  try { await apiJson("/api/settings/notifications", "PUT", d); toast("Notifications enregistrées", "success"); }
+  catch (err) { toast(err.message, "danger"); }
+});
+
+// ---------- utilisateurs ----------
 async function loadUsers() {
   const users = await api("/api/users");
   document.getElementById("users").innerHTML = users.map(u => `<tr data-id="${u.id}">
@@ -54,6 +267,7 @@ document.getElementById("userForm").addEventListener("submit", async e => {
   catch (err) { toast(err.message, "danger"); }
 });
 
+// ---------- pays ----------
 async function loadCountries() {
   const list = await api("/api/allowed-countries");
   document.getElementById("countries").value = list.map(c => `${c.iso_code};${c.name}`).join("\n");
@@ -64,26 +278,6 @@ document.getElementById("saveCountries").onclick = async () => {
   try { await apiJson("/api/allowed-countries", "PUT", data); toast("Liste blanche enregistrée", "success"); loadCountries(); }
   catch (err) { toast(err.message, "danger"); }
 };
-
-async function loadRules() {
-  const rules = await api("/api/alert-rules");
-  document.getElementById("rules").innerHTML = rules.map(r => `<tr data-id="${r.id}">
-    <td class="small">${esc(r.name)}<br><span class="text-muted">${esc(r.type)}</span></td>
-    <td><input type="number" min="1" class="form-control form-control-sm" style="width:80px" data-field="threshold" value="${r.threshold}"></td>
-    <td><input type="number" min="0" class="form-control form-control-sm" style="width:80px" data-field="window_min" value="${r.window_min}"></td>
-    <td><select class="form-select form-select-sm w-auto" data-field="severity">${opts(SEVS, r.severity)}</select></td>
-    <td><input type="checkbox" class="form-check-input" data-field="active" ${r.active ? "checked" : ""}></td>
-    <td><button class="btn btn-sm btn-outline-primary"><i class="bi bi-save"></i></button></td></tr>`).join("")
-    || `<tr><td colspan="6" class="text-muted">Les règles sont créées au premier démarrage du worker.</td></tr>`;
-}
-document.getElementById("rules").addEventListener("click", async e => {
-  if (!e.target.closest("button")) return;
-  const tr = e.target.closest("tr"), body = {};
-  tr.querySelectorAll("[data-field]").forEach(el => body[el.dataset.field] =
-    el.type === "checkbox" ? el.checked : el.type === "number" ? parseInt(el.value, 10) : el.value);
-  try { await apiJson("/api/alert-rules/" + tr.dataset.id, "PUT", body); toast("Règle enregistrée", "success"); }
-  catch (err) { toast(err.message, "danger"); }
-});
-Promise.all([loadUsers(), loadCountries(), loadRules()]).catch(e => toast(e.message, "danger"));
+Promise.all([loadRules(), loadNotif(), loadUsers(), loadCountries()]).catch(e => toast(e.message, "danger"));
 </script>
 {% endblock %}

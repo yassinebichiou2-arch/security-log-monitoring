@@ -15,6 +15,7 @@ NAV = [
     ("web.search", "Recherche", "bi-search", ("analyste", "admin")),
     ("web.alerts", "Alertes", "bi-bell", ("analyste", "admin")),
     ("web.live", "Live logs", "bi-activity", ("analyste", "admin")),
+    ("web.history", "Historique", "bi-clock-history", ("analyste", "admin")),
     ("web.administration", "Administration", "bi-gear", ("admin",)),
     ("web.compliance", "Conformité", "bi-file-earmark-check", ("auditeur", "admin")),
 ]
@@ -77,6 +78,12 @@ def alerts():
 @page("analyste", "admin")
 def live():
     return render_template("live.html")
+
+
+@web.get("/history")
+@page("analyste", "admin")
+def history():
+    return render_template("history.html")
 
 
 @web.get("/administration")

@@ -30,11 +30,13 @@ Mini-projet du module ELK — ITBS, 3GLB, 2026 · **Yassine Bichiou**
 | **Traitement** | 2 pipelines Logstash (`auth-csv`, `auth-json`) : parsing, date, **geoip**, empreinte anti-doublons, index d'erreurs |
 | **Stockage** | Elasticsearch (`logs-security-*`, index template), MongoDB (utilisateurs, fichiers, alertes, audit…), Redis (sessions, cache, compteurs) |
 | **Visualisation** | Dashboard Kibana (5 visualisations) + interface Web Bootstrap 5 (8 pages), Chart.js, DataTables |
-| **Détection** | Worker toutes les 30 s : **blocage d'une IP après 5 échecs en 15 min** (alerte HIGH), **connexion hors liste blanche de pays** (alerte CRITICAL) |
-| **Réaction** | Email (Mailpit), webhook, notification temps réel (Redis Pub/Sub → WebSocket), prise en charge et résolution des alertes, **MTTR** |
+| **Recherche plein texte** | Syntaxe avancée (`"phrase exacte"`, `-exclusion`, `a \| b`, `joker*`, `faute~`), tri par pertinence, mots **surlignés**, tri par colonne, filtres (niveau, service, type, IP ou réseau CIDR, pays, utilisateur, dates), historique MongoDB |
+| **Détection** | Worker toutes les 30 s : **blocage d'une IP après 5 échecs** (HIGH), **pays hors liste blanche** (CRITICAL), et **règles personnalisées** créées dans l'interface : seuil numérique (avec regroupement), motif regex, absence de logs, anomalie de volume ; requête Elasticsearch éditable et **test avant activation** |
+| **Réaction** | **Silencing** (un incident ouvert n'est pas réalerté), **cooldown** configurable, email HTML personnalisable avec **graphique PNG** et lien vers la recherche, webhook **Slack / Discord / Teams / JSON** avec 3 essais, **escalade** automatique (niveau 2 à 15 min, niveau 3 à 1 h), acknowledge / resolve / **snooze** / commentaires, **MTTR**, alertes par jour, top 10 |
+| **Alertes visuelles** | Notification bureau HTML5, badge sur l'onglet, son désactivable, clignotement de la barre de navigation |
 | **Conformité** | Rapport mensuel PDF, journal d'audit des actions d'administration |
 | **Sécurité** | Sessions Redis (8 h), 3 rôles (admin, analyste, auditeur), 401/403, limitation à 100 requêtes/min, mots de passe hachés |
-| **Qualité** | 32 tests pytest, tests d'intégration PowerShell, CI GitHub Actions, Dockerfiles multi-stage, Swagger |
+| **Qualité** | 53 tests pytest, tests d'intégration PowerShell, CI GitHub Actions, Dockerfiles multi-stage, Swagger |
 
 ## Architecture
 
@@ -143,8 +145,8 @@ de 100 requêtes par minute.
 
 | Type | Commande | Contenu |
 |---|---|---|
-| Unitaires API | `cd webapp && pytest -v` | 27 tests : rôles, sessions, upload, recherche, cache, alertes, pages, PDF |
-| Unitaires worker | `cd worker && pytest -v` | 5 tests : blocage, seuil, doublons, pays, Pub/Sub |
+| Unitaires API | `cd webapp && pytest -v` | 35 tests : rôles, sessions, upload, recherche plein texte, cache, règles, snooze, notifications, pages, PDF |
+| Unitaires worker | `cd worker && pytest -v` | 18 tests : blocage, pays, seuil, regex, silence, anomalie, silencing, cooldown, snooze, escalade, webhooks, email |
 | Intégration | `powershell -File scripts\integration_test.ps1` | Chaîne complète sur la stack Docker, attaque comprise |
 | CI | GitHub Actions (`.github/workflows/ci.yml`) | Tests, générateur, build des images à chaque push |
 
@@ -172,7 +174,7 @@ security-log-monitoring/
 ├── elasticsearch/               # index template logs-security-*
 ├── kibana/                      # dashboard exporté (.ndjson)
 ├── webapp/                      # Flask : app/api, app/services, templates, static, tests
-├── worker/                      # moteur d'alerting + tests
+├── worker/                      # moteur d'alerting (worker.py, rules_engine.py) + tests
 ├── scripts/integration_test.ps1
 └── logs_input/                  # répertoire surveillé par Filebeat
 ```

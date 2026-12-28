@@ -17,3 +17,8 @@ body { background: #f4f6fa; }
 .live-alert { background: #7f1d1d; color: #fff; border-radius: .35rem; padding: 2px 6px; }
 footer.app-footer { color: #6b7280; font-size: .8rem; }
 table.dataTable td { vertical-align: middle; }
+
+@keyframes navflash { 0%, 50%, 100% { background: #fff; } 25%, 75% { background: #fee2e2; } }
+header.navbar.nav-flash { animation: navflash 1.2s ease-in-out 2; }
+mark { background: #fde68a; padding: 0 2px; border-radius: 2px; }
+.rule-help code { white-space: nowrap; }

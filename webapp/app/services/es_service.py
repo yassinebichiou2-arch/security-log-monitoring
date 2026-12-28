@@ -15,16 +15,24 @@ def ping():
     return es.cluster.health()["status"]
 
 
+TEXT_FIELDS = ["message^3", "username^2", "action^2", "resource", "service", "event_type"]
+SORTABLE = {"date": "@timestamp", "level": "level", "service": "service", "type": "event_type", "ip": "source_ip"}
+
+
 def build_query(args):
     """Transforme les paramètres de l'URL (q, level, service, ...) en requête Elasticsearch."""
     must, filters = [], []
     if args.get("q"):
-        must.append({"simple_query_string": {"query": args["q"], "fields": ["message", "username", "resource", "action"]}})
+        # Recherche plein texte : mots (ET par défaut), "phrase exacte", -exclusion, a | b, joker*, faute~
+        must.append({"simple_query_string": {
+            "query": args["q"], "fields": TEXT_FIELDS, "default_operator": "and",
+            "analyze_wildcard": True, "lenient": True,
+            "flags": "AND|OR|NOT|PHRASE|PREFIX|FUZZY|PRECEDENCE|WHITESPACE|ESCAPE"}})
     for field in ("level", "service", "event_type", "status", "username"):
         if args.get(field):
             filters.append({"term": {field: args[field]}})
     if args.get("ip"):
-        filters.append({"term": {"source_ip": args["ip"]}})
+        filters.append({"term": {"source_ip": args["ip"]}})          # accepte aussi un réseau : 95.31.18.0/24
     if args.get("country"):
         filters.append({"term": {"geo.country_iso": args["country"].upper()}})
     date_range = {}
@@ -37,15 +45,28 @@ def build_query(args):
     return {"bool": {"must": must or [{"match_all": {}}], "filter": filters}}
 
 
+def build_sort(args):
+    field = SORTABLE.get(args.get("sort", ""))
+    order = "asc" if args.get("order") == "asc" else "desc"
+    if field:
+        return [{field: order}, {"@timestamp": "desc"}]
+    if args.get("q"):
+        return ["_score", {"@timestamp": "desc"}]                    # pertinence d'abord
+    return [{"@timestamp": "desc"}]
+
+
 def search(args, page=1, size=20):
-    res = es.search(index=INDEX, query=build_query(args), sort=[{"@timestamp": "desc"}],
-                    from_=(page - 1) * size, size=size, track_total_hits=True)
-    hits = [{"id": h["_id"], **h["_source"]} for h in res["hits"]["hits"]]
+    res = es.search(index=INDEX, query=build_query(args), sort=build_sort(args),
+                    from_=(page - 1) * size, size=size, track_total_hits=True,
+                    highlight={"pre_tags": ["<mark>"], "post_tags": ["</mark>"], "number_of_fragments": 0,
+                               "fields": {"message": {}, "username": {}, "action": {}, "resource": {}}})
+    hits = [{"id": h["_id"], "score": h.get("_score"), "highlight": h.get("highlight", {}), **h["_source"]}
+            for h in res["hits"]["hits"]]
     return res["hits"]["total"]["value"], hits
 
 
 def scan_all(args, limit=10000):
-    res = es.search(index=INDEX, query=build_query(args), sort=[{"@timestamp": "desc"}], size=limit)
+    res = es.search(index=INDEX, query=build_query(args), sort=build_sort(args), size=limit)
     return [h["_source"] for h in res["hits"]["hits"]]
 
 
@@ -127,3 +148,17 @@ def month_report(start, end):
             "by_event_type": b(a["by_event_type"]), "intrusions": b(a["intrusions"]["types"]),
             "auth": b(a["auth"]["status"]), "top_failed_ips": b(a["top_failed_ips"]["ips"]),
             "countries": b(a["countries"]), "denied_access": a["denied_access"]["doc_count"]}
+
+
+def suggest(text):
+    """Correction orthographique facon Google : le term suggester propose le mot indexe le plus proche."""
+    res = es.search(index=INDEX, size=0, suggest={"fix": {"text": text, "term": {
+        "field": "message", "suggest_mode": "missing", "min_word_length": 3, "max_edits": 2, "sort": "score"}}})
+    body = getattr(res, "body", res)
+    corrected, changed = text, False
+    for entry in sorted(body.get("suggest", {}).get("fix", []), key=lambda e: e["offset"], reverse=True):
+        if entry["options"]:
+            start, end = entry["offset"], entry["offset"] + entry["length"]
+            corrected = corrected[:start] + entry["options"][0]["text"] + corrected[end:]
+            changed = True
+    return corrected if changed else None

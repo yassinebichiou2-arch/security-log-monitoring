@@ -17,6 +17,7 @@ def live(ws):
     if not session or session["role"] not in ("analyste", "admin"):
         ws.send(json.dumps({"type": "error", "message": "Accès réservé aux analystes et administrateurs"}))
         return
+    alerts_only = request.args.get("alerts_only") == "1"     # notifications globales : pas de flux de logs
     pubsub = redis_service.r.pubsub()
     pubsub.subscribe("channel:alerts")
     seen = {}
@@ -28,7 +29,7 @@ def live(ws):
                 ws.send(json.dumps({"type": "alert", "data": json.loads(msg["data"])}))
                 msg = pubsub.get_message(ignore_subscribe_messages=True, timeout=0.1)
             since = datetime.now(timezone.utc) - timedelta(seconds=60)   # fenêtre glissante, doublons filtrés
-            for log in es_service.recent_logs(since):
+            for log in ([] if alerts_only else es_service.recent_logs(since)):
                 if log["id"] not in seen:
                     seen[log["id"]] = True
                     ws.send(json.dumps({"type": "log", "data": log}))

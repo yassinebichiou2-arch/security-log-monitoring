@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Historique des recherches{% endblock %}
+{% block content %}
+<div class="card"><div class="card-body">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <h2 class="h6 mb-0">Mes 50 dernières recherches (enregistrées dans MongoDB)</h2>
+    <input id="filter" class="form-control form-control-sm w-auto" placeholder="Filtrer…">
+  </div>
+  <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0">
+    <thead><tr><th>Date</th><th>Texte recherché</th><th>Filtres</th><th class="text-end">Résultats</th><th></th></tr></thead>
+    <tbody id="rows"></tbody></table></div>
+</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+let all = [];
+function render() {
+  const f = document.getElementById("filter").value.toLowerCase();
+  const rows = all.filter(h => JSON.stringify(h).toLowerCase().includes(f));
+  document.getElementById("rows").innerHTML = rows.map(h => {
+    const p = new URLSearchParams({ ...(h.filters || {}), ...(h.query ? { q: h.query } : {}) });
+    return `<tr><td class="small text-nowrap">${fmtDate(h.created_at)}</td>
+      <td>${h.query ? `<code>${esc(h.query)}</code>` : '<span class="text-muted">—</span>'}</td>
+      <td class="small">${Object.entries(h.filters || {}).map(([k, v]) => `<span class="badge text-bg-light border">${esc(k)} = ${esc(v)}</span>`).join(" ") || "—"}</td>
+      <td class="text-end">${fmtNum(h.result_count)}</td>
+      <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="/search?${p}"><i class="bi bi-arrow-repeat"></i> Relancer</a></td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="text-muted">Aucune recherche</td></tr>`;
+}
+document.getElementById("filter").addEventListener("input", render);
+api("/api/searches").then(d => { all = d; render(); }).catch(e => toast(e.message, "danger"));
+</script>
+{% endblock %}

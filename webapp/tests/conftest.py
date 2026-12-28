@@ -11,8 +11,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 class FakeES:
     """Remplace Elasticsearch dans les tests : renvoie des réponses fixes."""
+    last_search = None
+
+    def count(self, **kw):
+        return {"count": 42}
 
     def search(self, **kw):
+        FakeES.last_search = kw
         if "denied_access" in kw.get("aggs", {}):  # rapport mensuel
             def b(d):
                 return {"buckets": [{"key": k, "doc_count": v} for k, v in d.items()]}
@@ -34,8 +39,9 @@ class FakeES:
                 "failures_per_hour": {"h": {"buckets": [{"key_as_string": "2026-12-01T10:00:00Z", "doc_count": 3}]}},
                 }}
         return {"hits": {"total": {"value": 1}, "hits": [
-            {"_id": "abc", "_source": {"@timestamp": "2026-12-01T10:00:00Z", "level": "CRITICAL",
-                                       "event_type": "intrusion", "message": "IDS: xss"}}]}}
+            {"_id": "abc", "_score": 2.5, "highlight": {"message": ["IDS: <mark>xss</mark>"]},
+             "_source": {"@timestamp": "2026-12-01T10:00:00Z", "level": "CRITICAL",
+                         "event_type": "intrusion", "message": "IDS: xss"}}]}}
 
     class cluster:
         @staticmethod

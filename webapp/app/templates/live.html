@@ -51,7 +51,6 @@ function connect() {
     if (msg.type === "hello") { consoleEl.innerHTML = ""; return; }
     if (msg.type === "alert") {
       const a = msg.data;
-      toast(`[${a.severity}] ${a.message}`, a.severity === "CRITICAL" ? "danger" : "warning");
       addLine(`<span class="live-alert"><i class="bi bi-bell-fill"></i> ALERTE ${esc(a.severity)} : ${esc(a.message)}</span>`);
       return;
     }

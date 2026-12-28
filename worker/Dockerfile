@@ -9,7 +9,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY --from=builder /install /usr/local
-COPY worker.py .
+COPY worker.py rules_engine.py ./
 RUN useradd --create-home --uid 1000 worker
 USER worker
 CMD ["python", "-u", "worker.py"]

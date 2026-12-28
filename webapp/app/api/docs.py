@@ -20,7 +20,7 @@ def json_body(example):
     return {"application/json": {"schema": {"type": "object"}, "example": example}}
 
 
-SEARCH_PARAMS = [("q", "query", "Texte libre"), ("level", "query", "INFO, WARNING, ERROR, CRITICAL"),
+SEARCH_PARAMS = [("q", "query", 'Recherche plein texte : mots, "phrase exacte", -exclusion, a | b, prefixe*, faute~'), ("level", "query", "INFO, WARNING, ERROR, CRITICAL"),
                  ("service", "query", "ssh, vpn, webmail, erp, firewall, admin"),
                  ("event_type", "query", "auth, intrusion, access, firewall, audit"),
                  ("status", "query", "success, failure, blocked..."), ("ip", "query", "IP source"),
@@ -57,8 +57,10 @@ SPEC = {
                                               [("id", "path", "Identifiant du fichier")])},
         "/api/files/{id}/ingest": {"post": op("Envoi du fichier vers Filebeat pour indexation", "admin", "Fichiers",
                                               [("id", "path", "Identifiant du fichier")])},
-        "/api/logs/search": {"get": op("Recherche multi-critères paginée", "analyste, admin", "Logs",
-                                       SEARCH_PARAMS + [("page", "query", "Numéro de page"),
+        "/api/logs/search": {"get": op("Recherche plein texte multi-critères, paginée, avec surlignage", "analyste, admin", "Logs",
+                                       SEARCH_PARAMS + [("sort", "query", "date, level, service, type ou ip"),
+                                                        ("order", "query", "asc ou desc"),
+                                                        ("page", "query", "Numéro de page"),
                                                         ("size", "query", "Résultats par page (100 max)")])},
         "/api/logs/export": {"get": op("Export CSV d'une recherche", "analyste, admin", "Logs", SEARCH_PARAMS)},
         "/api/logs/{id}": {"get": op("Détail d'un log", "analyste, admin", "Logs", [("id", "path", "Identifiant")])},
@@ -69,9 +71,10 @@ SPEC = {
         "/api/alerts": {"get": op("Liste des alertes", "analyste, admin", "Alertes",
                                   [("status", "query", "OPEN, ACKNOWLEDGED, RESOLVED"),
                                    ("severity", "query", "HIGH, CRITICAL..."), ("type", "query", "BRUTE_FORCE, COUNTRY")])},
-        "/api/alerts/{id}": {"patch": op("Prise en charge, résolution ou commentaire", "analyste, admin", "Alertes",
-                                         [("id", "path", "Identifiant de l'alerte")],
-                                         body=json_body({"action": "ack", "comment": "Prise en charge par le SOC"}))},
+        "/api/alerts/{id}": {"patch": op("Acknowledge, résolution, snooze (pause), réouverture ou commentaire",
+                                         "analyste, admin", "Alertes", [("id", "path", "Identifiant de l'alerte")],
+                                         body=json_body({"action": "snooze", "minutes": 30, "comment": "En attente du réseau"}))},
+        "/api/alerts/stats": {"get": op("Statistiques : alertes par jour, top 10, MTTR, gravité", "analyste, admin", "Alertes")},
         "/api/blocked-ips": {"get": op("Liste des IP bloquées", "analyste, admin", "Alertes")},
         "/api/blocked-ips/{ip}": {"delete": op("Déblocage d'une IP", "admin", "Alertes", [("ip", "path", "Adresse IP")])},
         "/api/allowed-countries": {
@@ -80,11 +83,25 @@ SPEC = {
                       body=json_body([{"iso_code": "TN", "name": "Tunisie"}, {"iso_code": "FR", "name": "France"}]))},
         "/api/alert-rules": {
             "get": op("Règles d'alerte", "admin", "Configuration"),
-            "post": op("Création d'une règle", "admin", "Configuration", body=json_body(
-                {"name": "Brute force strict", "type": "BRUTE_FORCE", "threshold": 3, "window_min": 10,
-                 "severity": "HIGH"}))},
+            "post": op("Création d'une règle (THRESHOLD, PATTERN, SILENCE, ANOMALY, BRUTE_FORCE, COUNTRY)", "admin",
+                       "Configuration", body=json_body(
+                {"name": "Pic d'erreurs", "description": "Plus de 20 ERROR en 5 min", "type": "THRESHOLD",
+                 "query": {"terms": {"level": ["ERROR", "CRITICAL"]}}, "threshold": 20, "window_min": 5,
+                 "group_by": "", "severity": "HIGH", "cooldown_min": 30, "active": True}))},
+        "/api/alert-rules/test": {"post": op("Test d'une règle avant activation (aucune alerte créée)", "admin",
+                                             "Configuration", body=json_body(
+            {"name": "Injection SQL", "type": "PATTERN", "pattern": "sql_injection|union\\s+select",
+             "query": {"term": {"event_type": "intrusion"}}, "threshold": 1, "window_min": 60, "severity": "CRITICAL",
+             "cooldown_min": 30}))},
         "/api/alert-rules/{id}": {"put": op("Modification d'une règle", "admin", "Configuration",
-                                            [("id", "path", "Identifiant")], body=json_body({"threshold": 5}))},
+                                            [("id", "path", "Identifiant")], body=json_body({"threshold": 5})),
+                                  "delete": op("Suppression d'une règle personnalisée", "admin", "Configuration",
+                                               [("id", "path", "Identifiant")])},
+        "/api/settings/notifications": {
+            "get": op("Paramètres des notifications (emails, webhook, escalade)", "admin", "Configuration"),
+            "put": op("Modification des notifications", "admin", "Configuration", body=json_body(
+                {"webhook_type": "slack", "webhook_url": "https://hooks.slack.com/services/...",
+                 "email_to_l2": "soc-lead@security.local", "escalation_l2_min": 15, "escalation_l3_min": 60}))},
         "/api/users": {
             "get": op("Liste des utilisateurs", "admin", "Utilisateurs"),
             "post": op("Création d'un utilisateur", "admin", "Utilisateurs", body=json_body(

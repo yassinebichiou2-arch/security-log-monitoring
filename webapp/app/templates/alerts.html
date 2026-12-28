@@ -2,19 +2,33 @@
 {% block title %}Alertes de sécurité{% endblock %}
 {% block content %}
 <div class="row g-3 mb-3">
-  {% for id, label in [("k_open","Ouvertes"),("k_ack","Prises en charge"),("k_resolved","Résolues"),("k_mttr","MTTR")] %}
-  <div class="col-6 col-lg-3"><div class="card kpi-card"><div class="card-body py-2">
-    <div class="kpi-label">{{ label }}</div><div class="fs-4 fw-semibold" id="{{ id }}">…</div></div></div></div>
+  {% for id, label, icon, color in [("k_active","Alertes actives","bi-bell","danger"),("k_escalated","Escaladées","bi-arrow-up-circle","warning"),
+                                     ("k_total","Total déclenchées","bi-collection","secondary"),("k_mttr","MTTR","bi-stopwatch","success")] %}
+  <div class="col-6 col-lg-3"><div class="card kpi-card"><div class="card-body py-2 d-flex justify-content-between align-items-center">
+    <div><div class="kpi-label">{{ label }}</div><div class="fs-4 fw-semibold" id="{{ id }}">…</div></div>
+    <i class="bi {{ icon }} fs-2 text-{{ color }} opacity-50"></i></div></div></div>
   {% endfor %}
 </div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Alertes déclenchées par jour (14 jours)</h2><canvas id="perDay" height="120"></canvas></div></div></div>
+  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Top 10 des alertes les plus fréquentes</h2>
+    <table class="table table-sm mb-0"><tbody id="topRules"></tbody></table></div></div></div>
+</div>
 <div class="card mb-3"><div class="card-body">
-  <ul class="nav nav-tabs mb-3" id="tabs">
-    <li class="nav-item"><a class="nav-link active" href="#" data-status="OPEN">Ouvertes</a></li>
-    <li class="nav-item"><a class="nav-link" href="#" data-status="ACKNOWLEDGED">Prises en charge</a></li>
-    <li class="nav-item"><a class="nav-link" href="#" data-status="RESOLVED">Résolues</a></li>
-  </ul>
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <ul class="nav nav-tabs" id="tabs">
+      <li class="nav-item"><a class="nav-link active" href="#" data-status="OPEN">Ouvertes <span class="badge bg-danger" id="c_OPEN">0</span></a></li>
+      <li class="nav-item"><a class="nav-link" href="#" data-status="ACKNOWLEDGED">Prises en charge <span class="badge bg-primary" id="c_ACKNOWLEDGED">0</span></a></li>
+      <li class="nav-item"><a class="nav-link" href="#" data-status="SNOOZED">En pause <span class="badge bg-secondary" id="c_SNOOZED">0</span></a></li>
+      <li class="nav-item"><a class="nav-link" href="#" data-status="RESOLVED">Résolues <span class="badge bg-success" id="c_RESOLVED">0</span></a></li>
+      <li class="nav-item"><a class="nav-link" href="#" data-status="ALL">Historique complet</a></li>
+    </ul>
+    <span class="small text-muted"><i class="bi bi-broadcast text-success"></i> Mise à jour en temps réel</span>
+  </div>
   <div class="table-responsive"><table class="table table-sm align-middle">
-    <thead><tr><th>Gravité</th><th>Type</th><th>Message</th><th>IP</th><th>Pays</th><th>Créée le</th><th>Suivi</th><th class="text-end">Actions</th></tr></thead>
+    <thead><tr><th>Gravité</th><th>Règle</th><th>Incident</th><th>IP / pays</th><th>Créée</th><th>Suivi</th><th class="text-end">Actions</th></tr></thead>
     <tbody id="alerts"></tbody></table></div>
 </div></div>
 <div class="card"><div class="card-body">
@@ -23,47 +37,91 @@
     <thead><tr><th>IP</th><th>Motif</th><th>Échecs</th><th>Bloquée le</th><th>Expire le</th><th>État</th><th></th></tr></thead>
     <tbody id="blocked"></tbody></table></div>
 </div></div>
+
+<div class="modal fade" id="snoozeModal" tabindex="-1"><div class="modal-dialog modal-sm"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Mettre en pause (snooze)</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <p class="small text-muted">L'alerte est masquée puis redevient ouverte automatiquement à l'échéance.</p>
+    <select id="snoozeMinutes" class="form-select mb-2"><option value="15">15 minutes</option><option value="30" selected>30 minutes</option>
+      <option value="60">1 heure</option><option value="240">4 heures</option><option value="1440">24 heures</option></select>
+    <input id="snoozeComment" class="form-control" placeholder="Motif (facultatif)">
+  </div>
+  <div class="modal-footer"><button class="btn btn-primary" id="snoozeOk"><i class="bi bi-pause-circle"></i> Mettre en pause</button></div>
+</div></div></div>
 {% endblock %}
 {% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script>
-let status = "OPEN";
+let status = "OPEN", chart = null, snoozeId = null;
 const isAdmin = CURRENT_USER.role === "admin";
+const escBadge = l => l > 1 ? `<span class="badge bg-warning text-dark" title="Escalade automatique"><i class="bi bi-arrow-up"></i> N${l}</span>` : "";
 document.querySelectorAll("#tabs a").forEach(a => a.onclick = e => {
   e.preventDefault(); document.querySelectorAll("#tabs a").forEach(x => x.classList.remove("active"));
   a.classList.add("active"); status = a.dataset.status; loadAlerts();
 });
 
-async function loadAlerts() {
-  const all = await api("/api/alerts");
-  const count = s => all.filter(a => a.status === s).length;
-  document.getElementById("k_open").textContent = count("OPEN");
-  document.getElementById("k_ack").textContent = count("ACKNOWLEDGED");
-  document.getElementById("k_resolved").textContent = count("RESOLVED");
-  const rows = all.filter(a => a.status === status);
-  document.getElementById("alerts").innerHTML = rows.map(a => `<tr>
-    <td>${sevBadge(a.severity)}</td><td><small>${esc(a.type)}</small></td>
-    <td>${esc(a.message)}${(a.comments || []).map(c => `<div class="small text-muted"><i class="bi bi-chat-left-text"></i> ${esc(c.by)} : ${esc(c.text)}</div>`).join("")}</td>
-    <td><code>${esc(a.source_ip)}</code></td><td>${esc(a.country || "")}</td><td class="text-nowrap small">${fmtDate(a.created_at)}</td>
-    <td class="small">${a.ack_by ? "Pris par " + esc(a.ack_by) : "-"}${a.resolved_at ? "<br>Résolue " + fmtDate(a.resolved_at) : ""}</td>
-    <td class="text-end text-nowrap">
-      ${a.status === "OPEN" ? `<button class="btn btn-sm btn-outline-primary" data-act="ack" data-id="${a.id}">Prendre en charge</button>` : ""}
-      ${a.status !== "RESOLVED" ? `<button class="btn btn-sm btn-success" data-act="resolve" data-id="${a.id}">Résoudre</button>` : ""}
-      <button class="btn btn-sm btn-outline-secondary" data-act="comment" data-id="${a.id}"><i class="bi bi-chat"></i></button>
-    </td></tr>`).join("") || `<tr><td colspan="8" class="text-muted">Aucune alerte dans cet onglet</td></tr>`;
+async function loadStats() {
+  const s = await api("/api/alerts/stats");
+  document.getElementById("k_active").textContent = s.active;
+  document.getElementById("k_escalated").textContent = s.escalated;
+  document.getElementById("k_total").textContent = s.total;
+  document.getElementById("k_mttr").textContent = s.mttr_minutes == null ? "-" : s.mttr_minutes + " min";
+  ["OPEN", "ACKNOWLEDGED", "SNOOZED", "RESOLVED"].forEach(k => document.getElementById("c_" + k).textContent = s.by_status[k] || 0);
+  const data = { labels: s.per_day.map(d => d.day.slice(8) + "/" + d.day.slice(5, 7)),
+                 datasets: [{ label: "Alertes", data: s.per_day.map(d => d.count), backgroundColor: "#dc2626" }] };
+  if (chart) { chart.data = data; chart.update(); }
+  else chart = new Chart(document.getElementById("perDay"), { type: "bar", data,
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } } });
+  document.getElementById("topRules").innerHTML = s.top_rules.map((r, i) =>
+    `<tr><td class="text-muted">${i + 1}</td><td>${esc(r.name)}</td><td class="text-end fw-semibold">${r.count}</td></tr>`).join("")
+    || `<tr><td class="text-muted">Aucune alerte</td></tr>`;
 }
 
-document.getElementById("alerts").addEventListener("click", async e => {
-  const b = e.target.closest("button[data-act]"); if (!b) return;
-  const body = {};
-  if (b.dataset.act === "comment" || b.dataset.act === "resolve") {
-    const text = prompt(b.dataset.act === "resolve" ? "Commentaire de résolution (facultatif) :" : "Commentaire :");
-    if (text === null) return;
-    if (text) body.comment = text;
-  }
-  if (b.dataset.act !== "comment") body.action = b.dataset.act;
-  try { await apiJson("/api/alerts/" + b.dataset.id, "PATCH", body); toast("Alerte mise à jour", "success"); refresh(); }
+async function loadAlerts() {
+  const rows = await api("/api/alerts?status=" + status + "&limit=300");
+  document.getElementById("alerts").innerHTML = rows.map(a => {
+    const link = a.search && Object.keys(a.search).length ? `<a class="btn btn-sm btn-outline-secondary" target="_blank"
+      href="/search?${new URLSearchParams(a.search)}" title="Voir les logs"><i class="bi bi-search"></i></a>` : "";
+    return `<tr>
+    <td>${sevBadge(a.severity)} ${escBadge(a.escalation_level || 1)}</td>
+    <td class="small">${esc(a.rule_name || a.type)}</td>
+    <td>${esc(a.message)}${(a.occurrences || 1) > 1 ? ` <span class="badge text-bg-light border" title="Occurrences regroupées (silencing)">×${a.occurrences}</span>` : ""}
+      ${(a.comments || []).map(c => `<div class="small text-muted"><i class="bi bi-chat-left-text"></i> ${esc(c.by)} : ${esc(c.text)}</div>`).join("")}</td>
+    <td class="small"><code>${esc(a.source_ip || "")}</code> ${esc(a.country || "")}</td>
+    <td class="text-nowrap small">${fmtDate(a.created_at)}</td>
+    <td class="small">${a.status === "SNOOZED" ? "En pause jusqu'à " + fmtDate(a.snoozed_until) + "<br>" : ""}${a.ack_by ? "Vue par " + esc(a.ack_by) : "-"}${a.resolved_at ? "<br>Résolue " + fmtDate(a.resolved_at) : ""}</td>
+    <td class="text-end text-nowrap">${link}
+      ${["OPEN", "SNOOZED"].includes(a.status) ? `<button class="btn btn-sm btn-outline-primary" data-act="ack" data-id="${a.id}" title="Acknowledge"><i class="bi bi-eye"></i> Vu</button>` : ""}
+      ${a.status !== "RESOLVED" && a.status !== "SNOOZED" ? `<button class="btn btn-sm btn-outline-secondary" data-act="snooze" data-id="${a.id}" title="Snooze"><i class="bi bi-pause-circle"></i></button>` : ""}
+      ${a.status !== "RESOLVED" ? `<button class="btn btn-sm btn-success" data-act="resolve" data-id="${a.id}"><i class="bi bi-check2"></i> Résoudre</button>` : `<button class="btn btn-sm btn-outline-warning" data-act="reopen" data-id="${a.id}">Rouvrir</button>`}
+      <button class="btn btn-sm btn-outline-secondary" data-act="comment" data-id="${a.id}" title="Commenter"><i class="bi bi-chat"></i></button>
+    </td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="text-muted">Aucune alerte dans cet onglet</td></tr>`;
+}
+
+async function act(id, body) {
+  try { await apiJson("/api/alerts/" + id, "PATCH", body); toast("Alerte mise à jour", "success"); refresh(); }
   catch (err) { toast(err.message, "danger"); }
+}
+document.getElementById("alerts").addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]"); if (!b) return;
+  const id = b.dataset.id, a = b.dataset.act;
+  if (a === "snooze") { snoozeId = id; bootstrap.Modal.getOrCreateInstance(document.getElementById("snoozeModal")).show(); return; }
+  if (a === "comment" || a === "resolve") {
+    const text = prompt(a === "resolve" ? "Commentaire de résolution (facultatif) :" : "Commentaire :");
+    if (text === null) return;
+    const body = a === "resolve" ? { action: "resolve" } : {};
+    if (text) body.comment = text;
+    if (Object.keys(body).length) act(id, body);
+    return;
+  }
+  act(id, { action: a });
 });
+document.getElementById("snoozeOk").onclick = () => {
+  const body = { action: "snooze", minutes: parseInt(document.getElementById("snoozeMinutes").value, 10) };
+  const c = document.getElementById("snoozeComment").value.trim(); if (c) body.comment = "Pause : " + c;
+  bootstrap.Modal.getInstance(document.getElementById("snoozeModal")).hide(); act(snoozeId, body);
+};
 
 async function loadBlocked() {
   const ips = await api("/api/blocked-ips");
@@ -81,13 +139,10 @@ document.getElementById("blocked").addEventListener("click", async e => {
 });
 
 async function refresh() {
-  try {
-    await Promise.all([loadAlerts(), loadBlocked()]);
-    const s = await api("/api/stats/overview");
-    document.getElementById("k_mttr").textContent = s.mttr_minutes == null ? "-" : s.mttr_minutes + " min";
-  } catch (e) { toast(e.message, "danger"); }
+  try { await Promise.all([loadStats(), loadAlerts(), loadBlocked()]); } catch (e) { toast(e.message, "danger"); }
 }
 refresh();
-setInterval(refresh, 30000);
+window.addEventListener("soc-alert", () => setTimeout(refresh, 500));   // temps réel (WebSocket)
+setInterval(refresh, 60000);
 </script>
 {% endblock %}

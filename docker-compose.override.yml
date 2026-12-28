@@ -31,8 +31,7 @@ services:
       - CHECK_INTERVAL=30
       - SMTP_HOST=mailpit
       - SMTP_PORT=1025
-      - MAIL_TO=soc@security.local
-      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - APP_URL=http://localhost:8000
     networks:
       - elk_net
     depends_on:

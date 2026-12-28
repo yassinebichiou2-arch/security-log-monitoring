@@ -198,3 +198,100 @@ def test_rapport_pdf(client, login):
 def test_analyste_pas_de_rapport(client, login):
     login("analyste")
     assert client.get("/api/reports").status_code == 403
+
+
+# ---------- Recherche plein texte ----------
+def test_recherche_plein_texte_surlignage_et_pertinence(client, login):
+    from conftest import FakeES
+    login("analyste")
+    r = client.get('/api/logs/search?q="Failed password" -accepted&level=WARNING').json
+    assert r["results"][0]["highlight"]["message"] == ["IDS: <mark>xss</mark>"] and r["results"][0]["score"] == 2.5
+    q = FakeES.last_search["query"]["bool"]
+    sqs = q["must"][0]["simple_query_string"]
+    assert sqs["query"] == '"Failed password" -accepted' and sqs["default_operator"] == "and" and "message^3" in sqs["fields"]
+    assert FakeES.last_search["sort"][0] == "_score"                    # pertinence d'abord
+    assert "message" in FakeES.last_search["highlight"]["fields"]
+
+
+def test_tri_par_colonne(client, login):
+    from conftest import FakeES
+    login("analyste")
+    client.get("/api/logs/search?q=root&sort=level&order=asc")
+    assert FakeES.last_search["sort"][0] == {"level": "asc"}
+    client.get("/api/logs/search")
+    assert FakeES.last_search["sort"][0] == {"@timestamp": "desc"}
+
+
+def test_page_historique(client, login):
+    login("analyste")
+    client.get("/api/logs/search?q=xss")
+    assert client.get("/history").status_code == 200
+    assert client.get("/api/searches").json[0]["query"] == "xss"
+
+
+# ---------- Module d'alerting avancé ----------
+RULE = {"name": "Pic d'erreurs", "description": "Plus de 20 ERROR", "type": "THRESHOLD",
+        "query": {"terms": {"level": ["ERROR", "CRITICAL"]}}, "threshold": 20, "window_min": 5,
+        "severity": "HIGH", "cooldown_min": 30}
+
+
+def test_creation_test_et_suppression_de_regle(client, login):
+    login("admin")
+    t = client.post("/api/alert-rules/test", json=RULE).json
+    assert t["triggered"] is True and t["value"] == 42 and "es_query" in t        # 42 > 20
+    r = client.post("/api/alert-rules", json=RULE)
+    assert r.status_code == 201 and '"terms"' in r.json["query"]
+    rid = r.json["id"]
+    assert client.put(f"/api/alert-rules/{rid}", json={"threshold": 100}).json["threshold"] == 100
+    assert client.delete(f"/api/alert-rules/{rid}").status_code == 200
+
+
+def test_validation_des_regles(client, login):
+    login("admin")
+    assert "fenêtre" in client.post("/api/alert-rules", json={**RULE, "window_min": 7}).json["error"]
+    assert "regex" in client.post("/api/alert-rules", json={**RULE, "type": "PATTERN", "pattern": ""}).json["error"]
+    assert "requête" in client.post("/api/alert-rules", json={**RULE, "query": "{faux"}).json["error"]
+    login("analyste")
+    assert client.post("/api/alert-rules", json=RULE).status_code == 403
+
+
+def _alert(**kw):
+    from datetime import datetime, timedelta, timezone
+    doc = {"type": "THRESHOLD", "rule_name": "Pic d'erreurs", "severity": "HIGH", "status": "OPEN", "message": "m",
+           "comments": [], "ack_by": None, "source_ip": "1.2.3.4", "occurrences": 3,
+           "created_at": datetime.now(timezone.utc) - timedelta(minutes=10)}
+    doc.update(kw)
+    return mongo_service.db.alerts.insert_one(doc).inserted_id
+
+
+def test_snooze_et_reouverture(client, login):
+    _id = _alert()
+    login("analyste")
+    assert client.patch(f"/api/alerts/{_id}", json={"action": "snooze", "minutes": 7}).status_code == 400
+    r = client.patch(f"/api/alerts/{_id}", json={"action": "snooze", "minutes": 30}).json
+    assert r["status"] == "SNOOZED" and r["snoozed_until"]
+    assert client.patch(f"/api/alerts/{_id}", json={"action": "ack"}).json["status"] == "ACKNOWLEDGED"
+    assert client.patch(f"/api/alerts/{_id}", json={"action": "resolve"}).json["status"] == "RESOLVED"
+    assert client.patch(f"/api/alerts/{_id}", json={"action": "reopen"}).json["status"] == "OPEN"
+
+
+def test_statistiques_alertes(client, login):
+    _alert()
+    _alert(status="RESOLVED", rule_name="Brute force", source_ip="9.9.9.9", occurrences=1)
+    login("analyste")
+    s = client.get("/api/alerts/stats").json
+    assert len(s["per_day"]) == 14 and s["per_day"][-1]["count"] == 2
+    assert s["top_rules"][0] == {"name": "Pic d'erreurs", "count": 3} and s["active"] == 1
+    assert client.get("/api/alerts?status=ACTIVE").json[0]["status"] == "OPEN"
+
+
+def test_parametres_notifications(client, login):
+    login("admin")
+    assert client.get("/api/settings/notifications").json["webhook_type"] == "generic"
+    ok = client.put("/api/settings/notifications", json={
+        "webhook_type": "slack", "webhook_url": "https://hooks.slack.com/x", "escalation_l2_min": 10,
+        "escalation_l3_min": 45, "webhook_payload": '{"t": "$message"}'})
+    assert ok.status_code == 200 and ok.json["escalation_l2_min"] == 10
+    assert client.put("/api/settings/notifications", json={"webhook_payload": "{pas json"}).status_code == 400
+    assert client.put("/api/settings/notifications", json={"escalation_l2_min": 60, "escalation_l3_min": 30}).status_code == 400
+    assert client.put("/api/settings/notifications", json={"webhook_url": "ftp://x"}).status_code == 400
