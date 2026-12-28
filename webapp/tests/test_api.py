@@ -432,3 +432,56 @@ def test_schemas_et_sauvegarde(client, login):
     assert client.get("/metadata").status_code == 403
     login("auditeur")
     assert client.get("/metadata").status_code == 200 and client.get("/api/metadata/backup").status_code == 403
+
+
+# ---------- Module I : Machine Learning ----------
+def _ml_doc(created_at, mae=2.0):
+    return {"created_at": created_at, "status": "OK", "model": "Ridge", "duration_ms": 120.5,
+            "metrics": {"mae": mae, "baseline_mean_mae": 5.5, "baseline_seasonal_mae": 4.4, "n_points": 336},
+            "history": [{"t": "2026-12-28T09:00:00+00:00", "y": 12}],
+            "forecast": [{"t": "2026-12-28T10:00:00+00:00", "yhat": 22.5, "lower": 15.0, "upper": 30.0}],
+            "peak": {"t": "2026-12-28T10:00:00+00:00", "yhat": 22.5, "lower": 15.0, "upper": 30.0},
+            "es_ml": {"available": True, "license": "trial", "job_state": "opened",
+                      "forecast": [{"t": "2026-12-28T10:00:00+00:00", "yhat": 19.0, "lower": 9.0, "upper": 29.0}]},
+            "alert": None}
+
+
+def test_ml_prevision_et_historique(client, login):
+    from datetime import datetime, timedelta, timezone
+    from app.services import mongo_service
+    login("auditeur")
+    assert client.get("/api/ml/forecast").json["status"] == "PENDING"       # rien tant que le worker n'a pas tourné
+    now = datetime.now(timezone.utc)
+    mongo_service.db.ml_forecasts.insert_many([_ml_doc(now - timedelta(minutes=10), mae=3.0), _ml_doc(now, mae=2.0)])
+    r = client.get("/api/ml/forecast").json
+    assert r["status"] == "OK" and r["metrics"]["mae"] == 2.0 and r["peak"]["yhat"] == 22.5     # la plus récente
+    assert r["es_ml"]["forecast"][0]["yhat"] == 19.0 and r["settings"]["history_days"] == 14
+    runs = client.get("/api/ml/runs").json
+    assert [x["mae"] for x in runs] == [2.0, 3.0] and runs[0]["baseline_mae"] == 4.4
+    assert client.post("/api/ml/train").status_code == 403                   # l'auditeur consulte seulement
+
+
+def test_ml_reentrainement_et_parametres(client, login):
+    from app.services import mongo_service, redis_service
+    login("analyste")
+    r = client.post("/api/ml/train")
+    assert r.status_code == 202 and redis_service.r.get("ml:retrain") == "1"
+    assert client.put("/api/ml/settings", json={"threshold": 5}).status_code == 403
+    client.post("/api/auth/logout")
+    login("admin")
+    assert client.put("/api/ml/settings", json={"horizon_h": 500}).status_code == 400
+    assert client.put("/api/ml/settings", json={"severity": "URGENT"}).status_code == 400
+    s = client.put("/api/ml/settings", json={"threshold": 15, "horizon_h": 48, "alpha": "0.5",
+                                             "severity": "HIGH", "es_ml_enabled": False}).json
+    assert s["threshold"] == 15 and s["horizon_h"] == 48 and s["alpha"] == 0.5 and s["es_ml_enabled"] is False
+    assert mongo_service.db.settings.find_one({"_id": "ml"})["severity"] == "HIGH"
+    assert mongo_service.db.audit.find_one({"action": "UPDATE_ML_SETTINGS"})
+
+
+def test_ml_page_et_menu(client, login):
+    login("auditeur")
+    html = client.get("/ml").get_data(as_text=True)
+    assert "Machine Learning" in html and "c_forecast" in html and "Réentraîner" not in html
+    client.post("/api/auth/logout")
+    login("analyste")
+    assert "Réentraîner maintenant" in client.get("/ml").get_data(as_text=True)

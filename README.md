@@ -28,7 +28,7 @@ Mini-projet du module ELK — ITBS, 3GLB, 2026 · **Yassine Bichiou**
 |---|---|
 | **Collecte** | Générateur Python de logs réalistes (CSV + JSON), Filebeat sur `logs_input/`, upload Web avec validation |
 | **Traitement** | 2 pipelines Logstash (`auth-csv`, `auth-json`) : parsing, date, **geoip**, empreinte anti-doublons, index d'erreurs |
-| **Stockage** | Elasticsearch (`logs-security-*`, index template), MongoDB (utilisateurs, fichiers, alertes, audit…), Redis (sessions, cache, compteurs) |
+| **Stockage** | Elasticsearch (`logs-security-*`, index template), MongoDB (utilisateurs, fichiers, alertes, audit, prévisions ML…), Redis (sessions, cache, compteurs) |
 | **Visualisation** | Dashboard Kibana (5 visualisations) + interface Web Bootstrap 5 (8 pages), Chart.js, DataTables |
 | **Recherche plein texte** | Syntaxe avancée (`"phrase exacte"`, `-exclusion`, `a \| b`, `joker*`, `faute~`), tri par pertinence, mots **surlignés**, tri par colonne, filtres (niveau, service, type, IP ou réseau CIDR, pays, utilisateur, dates), historique MongoDB |
 | **Détection** | Worker toutes les 30 s : **blocage d'une IP après 5 échecs** (HIGH), **pays hors liste blanche** (CRITICAL), et **règles personnalisées** créées dans l'interface : seuil numérique (avec regroupement), motif regex, absence de logs, anomalie de volume ; requête Elasticsearch éditable et **test avant activation** |
@@ -225,6 +225,31 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 
 Taille maximale configurable par la variable `MAX_UPLOAD_MB` (100 Mo par défaut), vérifiée côté navigateur et côté serveur.
 <!-- fin-section-mongodb-kafka -->
+
+<!-- section-machine-learning -->
+## Machine Learning : prédiction des erreurs (module I)
+
+Page **Machine Learning** (`/ml`, tous les rôles) : historique des erreurs par heure et prévision des
+prochaines heures, avec **deux moteurs comparés** sur le même graphique.
+
+| Moteur | Fonctionnement |
+|---|---|
+| **scikit-learn** (worker) | Série ERROR + CRITICAL par heure (`date_histogram`, 14 jours par défaut). Variables : heure de la journée (24), jour de la semaine (7), tendance. Régression **Ridge**, validée sur les 24 dernières heures contre deux références (moyenne, « même heure la veille ») : MAE, RMSE, gain en %. Intervalle de confiance 95 % = prévision ± 1,96 σ. |
+| **Elasticsearch ML** | Licence d'essai activée automatiquement (30 jours). Job d'anomalies `errors-hourly` (fonction `count`, bucket 1 h) + datafeed continu, API `_forecast` (24 h). Anomalies (score ≥ 50) affichées sur le graphique, avec un lien vers les logs. Visible aussi dans Kibana › Machine Learning › Single Metric Viewer. |
+
+- Entraînement toutes les **10 min** par le worker (`worker/ml_forecast.py`), ou immédiatement avec le bouton
+  **Réentraîner** (clé Redis `ml:retrain`). Résultats dans la collection MongoDB `ml_forecasts` (100 derniers).
+- **Alerte préventive** `ML_FORECAST` si le pic prévu dépasse le seuil (20 erreurs/h par défaut) : même circuit
+  que les autres alertes (silencing, cooldown, email, webhook, temps réel, escalade).
+- Paramètres (admin) dans `settings` `_id: "ml"` : historique, horizon, alpha, seuil, gravité, cooldown, ES ML on/off.
+- API : `GET /api/ml/forecast`, `GET /api/ml/runs`, `POST /api/ml/train`, `GET|PUT /api/ml/settings`.
+
+Historique de démonstration (14 jours d'intrusions avec un pic vers 10 h et 15 h UTC) :
+
+```bash
+python generator/ml_history.py 14
+```
+<!-- fin-section-machine-learning -->
 
 ## Organisation du dépôt
 

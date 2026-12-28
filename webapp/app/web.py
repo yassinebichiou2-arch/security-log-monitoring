@@ -18,6 +18,7 @@ NAV = [
     ("web.history", "Historique", "bi-clock-history", ("analyste", "admin")),
     ("web.administration", "Administration", "bi-gear", ("admin",)),
     ("web.metadata", "Métadonnées", "bi-database", ("auditeur", "admin")),
+    ("web.machine_learning", "Machine Learning", "bi-cpu", ALL),
     ("web.compliance", "Conformité", "bi-file-earmark-check", ("auditeur", "admin")),
 ]
 
@@ -103,3 +104,9 @@ def metadata():
 @page("auditeur", "admin")
 def compliance():
     return render_template("compliance.html")
+
+
+@web.get("/ml")
+@page()
+def machine_learning():
+    return render_template("ml.html")

@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% block title %}Machine Learning : prédiction des erreurs{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+  <span id="statusBadge" class="badge text-bg-secondary">Chargement…</span>
+  <span class="text-muted small" id="trainedAt"></span>
+  <div class="ms-auto d-flex gap-2">
+    <button id="refresh" class="btn btn-sm btn-outline-primary"><i class="bi bi-arrow-repeat"></i> Actualiser</button>
+    {% if g.user.role in ("analyste", "admin") %}
+    <button id="train" class="btn btn-sm btn-primary"><i class="bi bi-cpu"></i> Réentraîner maintenant</button>
+    {% endif %}
+  </div>
+</div>
+
+<div id="pendingBox" class="alert alert-info d-none"></div>
+
+<div class="row g-3 mb-3">
+  {% for id, label, icon, color in [("k_next","Prochaine heure (prévision)","bi-hourglass-split","primary"),
+                                   ("k_peak","Pic prévu sur l'horizon","bi-graph-up-arrow","danger"),
+                                   ("k_mae","Erreur du modèle (MAE)","bi-bullseye","success"),
+                                   ("k_es","Elasticsearch ML","bi-diagram-3","warning")] %}
+  <div class="col-6 col-xl-3"><div class="card kpi h-100"><div class="card-body d-flex justify-content-between">
+    <div><div class="text-muted small text-uppercase">{{ label }}</div><div class="fs-4 fw-bold" id="{{ id }}">-</div>
+      <div class="small text-muted" id="{{ id }}_sub"></div></div>
+    <i class="bi {{ icon }} fs-2 text-{{ color }} opacity-50"></i></div></div></div>
+  {% endfor %}
+</div>
+
+<div class="card mb-3"><div class="card-body">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <h2 class="h6 mb-0">Erreurs par heure (ERROR + CRITICAL) : historique réel et prévision</h2>
+    <span class="small text-muted ms-auto">Cliquez sur une heure passée pour voir ses logs dans la Recherche</span>
+  </div>
+  <div style="height:360px"><canvas id="c_forecast"></canvas></div>
+  <div class="small text-muted mt-2">
+    <span class="me-3"><i class="bi bi-circle-fill text-primary"></i> Réel</span>
+    <span class="me-3"><i class="bi bi-circle-fill" style="color:#d97706"></i> Prévision scikit-learn et intervalle de confiance 95 %</span>
+    <span class="me-3"><i class="bi bi-circle-fill" style="color:#7c3aed"></i> Forecast Elasticsearch ML</span>
+    <span class="me-3"><i class="bi bi-circle-fill text-danger"></i> Anomalie détectée par Elasticsearch ML (score ≥ 50)</span>
+    <span><i class="bi bi-dash-lg text-danger"></i> Seuil d'alerte préventive</span>
+  </div>
+</div></div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Validation : 24 dernières heures cachées au modèle</h2>
+    <div style="height:240px"><canvas id="c_validation"></canvas></div>
+    <table class="table table-sm small mt-2 mb-0"><tbody id="metricsTable"></tbody></table>
+  </div></div></div>
+  <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Profil horaire appris (coefficient de chaque heure UTC)</h2>
+    <div style="height:240px"><canvas id="c_profile"></canvas></div>
+    <p class="small text-muted mt-2 mb-0" id="riskHours"></p>
+  </div></div></div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Prévision heure par heure</h2>
+    <div class="table-responsive" style="max-height:320px">
+      <table class="table table-sm small align-middle mb-0">
+        <thead class="sticky-top bg-white"><tr><th>Heure (UTC)</th><th class="text-end">scikit-learn</th>
+          <th class="text-end">Intervalle 95 %</th><th class="text-end">Elasticsearch ML</th><th></th></tr></thead>
+        <tbody id="forecastTable"></tbody></table></div>
+  </div></div></div>
+  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Historique des entraînements</h2>
+    <div style="height:200px"><canvas id="c_runs"></canvas></div>
+    <h2 class="h6 mt-3">Anomalies Elasticsearch ML</h2>
+    <ul class="list-unstyled small mb-0" id="anomalies"></ul>
+  </div></div></div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+    <h2 class="h6">Paramètres du module ML</h2>
+    <form id="settingsForm" class="row g-2 small">
+      <div class="col-6"><label class="form-label">Historique (jours)</label><input name="history_days" type="number" min="3" max="90" class="form-control form-control-sm"></div>
+      <div class="col-6"><label class="form-label">Horizon de prévision (heures)</label><input name="horizon_h" type="number" min="6" max="72" class="form-control form-control-sm"></div>
+      <div class="col-6"><label class="form-label">Régularisation Ridge (alpha)</label><input name="alpha" type="number" step="0.01" min="0.01" max="100" class="form-control form-control-sm"></div>
+      <div class="col-6"><label class="form-label">Intervalle d'entraînement (min)</label><input name="interval_min" type="number" min="1" max="1440" class="form-control form-control-sm"></div>
+      <div class="col-6"><label class="form-label">Seuil d'alerte (erreurs/h prévues)</label><input name="threshold" type="number" min="0" class="form-control form-control-sm"></div>
+      <div class="col-6"><label class="form-label">Gravité de l'alerte</label><select name="severity" class="form-select form-select-sm">
+        <option>LOW</option><option>MEDIUM</option><option>HIGH</option><option>CRITICAL</option></select></div>
+      <div class="col-6"><label class="form-label">Cooldown de l'alerte (min)</label><input name="cooldown_min" type="number" min="0" class="form-control form-control-sm"></div>
+      <div class="col-6 d-flex flex-column justify-content-end">
+        <div class="form-check"><input class="form-check-input" type="checkbox" name="alert_enabled" id="alert_enabled"><label class="form-check-label" for="alert_enabled">Alerte préventive active</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" name="es_ml_enabled" id="es_ml_enabled"><label class="form-check-label" for="es_ml_enabled">Elasticsearch ML actif</label></div>
+      </div>
+      {% if g.user.role == "admin" %}
+      <div class="col-12"><button class="btn btn-sm btn-success"><i class="bi bi-save"></i> Enregistrer et réentraîner</button></div>
+      {% else %}
+      <div class="col-12 text-muted">Seul l'administrateur peut modifier ces paramètres.</div>
+      {% endif %}
+    </form>
+  </div></div></div>
+  <div class="col-lg-6"><div class="card h-100"><div class="card-body small">
+    <h2 class="h6">Comment fonctionne la prédiction ?</h2>
+    <ol class="mb-2 ps-3">
+      <li><b>Données</b> : le worker compte les logs ERROR et CRITICAL par heure dans Elasticsearch (<code>date_histogram</code>, 1 h) sur l'historique choisi.</li>
+      <li><b>Variables</b> : heure de la journée (24), jour de la semaine (7) et tendance : le modèle apprend à quelles heures les attaques reviennent.</li>
+      <li><b>Modèle scikit-learn</b> : régression <b>Ridge</b>. Il est validé sur les 24 dernières heures, qu'il n'a pas vues, et comparé à deux références : la moyenne, et « même heure la veille ».</li>
+      <li><b>Intervalle de confiance 95 %</b> : prévision ± 1,96 × écart-type des erreurs de validation.</li>
+      <li><b>Elasticsearch ML</b> : job <code>errors-hourly</code> (fonction <code>count</code>, bucket de 1 h) alimenté en continu par un datafeed, avec l'API <code>_forecast</code> sur le même horizon. Il est aussi visible dans Kibana › Machine Learning.</li>
+      <li><b>Alerte préventive</b> : si le pic prévu dépasse le seuil, une alerte ML_FORECAST part (email, webhook, temps réel), avec silencing et cooldown.</li>
+    </ol>
+    <div id="esInfo" class="text-muted"></div>
+  </div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script>
+const charts = {}, CAN_EDIT = {{ (g.user.role == "admin") | tojson }};
+let data = null, pollTimer = null;
+const hourKey = iso => new Date(iso).toISOString().slice(0, 13);              // "2026-12-28T10"
+const hourLabel = iso => { const d = new Date(iso); return `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")} ${String(d.getUTCHours()).padStart(2, "0")}h`; };
+const num = (v, n = 1) => v == null ? "-" : Number(v).toLocaleString("fr-FR", { maximumFractionDigits: n });
+
+function draw(id, config) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), config);
+}
+
+async function load() {
+  data = await api("/api/ml/forecast");
+  fillSettings(data.settings);
+  const badge = document.getElementById("statusBadge"), box = document.getElementById("pendingBox");
+  box.classList.toggle("d-none", !(data.status !== "OK" || data.retrain_pending));
+  if (data.retrain_pending) box.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Réentraînement en cours dans le worker…';
+  if (data.status === "PENDING" || data.status === "INSUFFICIENT_DATA") {
+    badge.className = "badge text-bg-warning"; badge.textContent = data.status === "PENDING" ? "En attente" : "Données insuffisantes";
+    box.classList.remove("d-none");
+    box.textContent = data.message + (data.status === "INSUFFICIENT_DATA" ? " Lancez le générateur generator/ml_history.py pour créer un historique de démonstration." : "");
+    document.getElementById("trainedAt").textContent = data.created_at ? "Dernier essai : " + fmtDate(data.created_at) : "";
+    return;
+  }
+  badge.className = "badge text-bg-success"; badge.textContent = "Modèle entraîné";
+  document.getElementById("trainedAt").textContent = `${data.model} · entraîné le ${fmtDate(data.created_at)} en ${num(data.duration_ms, 0)} ms · ${fmtNum(data.metrics.n_points)} heures, ${fmtNum(data.total_errors)} erreurs`;
+  kpis(); forecastChart(); validationChart(); profileChart(); forecastTable(); anomalies(); esInfo();
+  loadRuns();
+}
+
+function kpis() {
+  const f = data.forecast[0], p = data.peak, m = data.metrics, es = data.es_ml || {};
+  const set = (id, v, sub) => { document.getElementById(id).textContent = v; document.getElementById(id + "_sub").textContent = sub || ""; };
+  set("k_next", `${num(f.yhat)} erreurs`, `${hourLabel(f.t)} · intervalle [${num(f.lower)} ; ${num(f.upper)}]`);
+  set("k_peak", `${num(p.yhat)} erreurs/h`, `${hourLabel(p.t)} · seuil d'alerte ${data.settings.threshold}` + (p.yhat > data.settings.threshold ? " ⚠ dépassé" : ""));
+  set("k_mae", m.mae == null ? "-" : num(m.mae, 2), m.gain_vs_baseline_pct == null ? "pas de validation" : `${m.gain_vs_baseline_pct > 0 ? "−" : "+"}${num(Math.abs(m.gain_vs_baseline_pct))} % d'erreur par rapport à la meilleure référence`);
+  set("k_es", es.available ? (es.job_state || "-") : "indisponible", es.available ? `licence ${es.license} · ${fmtNum(es.buckets)} heures analysées` : (es.error || "").slice(0, 80));
+}
+
+function forecastChart() {
+  const hist = data.history, fc = data.forecast, es = (data.es_ml && data.es_ml.forecast) || [], an = (data.es_ml && data.es_ml.anomalies) || [];
+  const times = [...hist.map(h => h.t), ...fc.map(f => f.t)], idx = {};
+  times.forEach((t, i) => idx[hourKey(t)] = i);
+  const empty = () => times.map(() => null);
+  const real = empty(), yhat = empty(), low = empty(), up = empty(), esLine = empty(), anomaly = empty(), anomalyScore = empty();
+  hist.forEach((h, i) => real[i] = h.y);
+  const last = hist.length - 1;
+  yhat[last] = low[last] = up[last] = hist[last].y;              // la prévision part du dernier point réel
+  fc.forEach((f, i) => { yhat[last + 1 + i] = f.yhat; low[last + 1 + i] = f.lower; up[last + 1 + i] = f.upper; });
+  es.forEach(f => { const i = idx[hourKey(f.t)]; if (i != null) esLine[i] = f.yhat; });
+  an.forEach(a => { const i = idx[hourKey(a.t)]; if (i != null) { anomaly[i] = real[i] ?? a.actual; anomalyScore[i] = a.score; } });
+  draw("c_forecast", { type: "line", data: { labels: times.map(hourLabel), datasets: [
+    { label: "Réel", data: real, borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,.08)", fill: true, pointRadius: 0, tension: .25, borderWidth: 1.5 },
+    { label: "Borne basse 95 %", data: low, borderColor: "transparent", pointRadius: 0, fill: false },
+    { label: "Intervalle de confiance 95 %", data: up, borderColor: "transparent", backgroundColor: "rgba(217,119,6,.18)", pointRadius: 0, fill: "-1" },
+    { label: "Prévision scikit-learn", data: yhat, borderColor: "#d97706", borderWidth: 2.5, pointRadius: 0, tension: .25 },
+    { label: "Forecast Elasticsearch ML", data: esLine, borderColor: "#7c3aed", borderDash: [6, 4], borderWidth: 2, pointRadius: 0, spanGaps: true },
+    { label: "Seuil d'alerte", data: times.map(() => data.settings.threshold), borderColor: "#dc2626", borderDash: [3, 3], borderWidth: 1, pointRadius: 0 },
+    { label: "Anomalie ES ML", data: anomaly, type: "scatter", showLine: false, pointRadius: 6, pointBackgroundColor: "#dc2626", pointBorderColor: "#fff" },
+  ] }, options: { maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+    scales: { x: { ticks: { maxTicksLimit: 14 } }, y: { beginAtZero: true, title: { display: true, text: "erreurs / heure" } } },
+    plugins: { legend: { display: false }, tooltip: { filter: i => i.raw != null && i.dataset.label !== "Borne basse 95 %",
+      callbacks: { afterBody: items => { const i = items[0].dataIndex; return anomalyScore[i] ? `Score d'anomalie ES ML : ${anomalyScore[i]}` : ""; } } } },
+    onClick: (_, els) => { if (!els.length) return; const i = els[0].index; if (i > last) return;
+      const start = new Date(times[i]), end = new Date(start.getTime() + 3600e3);
+      window.location.href = `/search?level=ERROR&from=${encodeURIComponent(start.toISOString())}&to=${encodeURIComponent(end.toISOString())}`; } } });
+}
+
+function validationChart() {
+  const v = data.validation || [], m = data.metrics;
+  draw("c_validation", { data: { labels: v.map(x => hourLabel(x.t)), datasets: [
+    { type: "bar", label: "Réel", data: v.map(x => x.y), backgroundColor: "#93c5fd" },
+    { type: "line", label: "Prédit", data: v.map(x => x.yhat), borderColor: "#d97706", tension: .25, pointRadius: 2 }] },
+    options: { maintainAspectRatio: false, scales: { y: { beginAtZero: true } }, plugins: { legend: { position: "bottom" } } } });
+  const row = (k, v) => `<tr><td>${k}</td><td class="text-end fw-semibold">${v}</td></tr>`;
+  document.getElementById("metricsTable").innerHTML =
+    row("MAE du modèle (erreurs/h)", num(m.mae, 2)) + row("RMSE du modèle", num(m.rmse, 2)) +
+    row("MAE référence « moyenne »", num(m.baseline_mean_mae, 2)) + row("MAE référence « même heure la veille »", num(m.baseline_seasonal_mae, 2)) +
+    row("Gain par rapport à la meilleure référence", m.gain_vs_baseline_pct == null ? "-" : num(m.gain_vs_baseline_pct) + " %") +
+    row("R² sur l'entraînement", num(m.r2_train, 3)) + row("Heures d'entraînement / de validation", `${m.n_train} / ${m.n_validation}`);
+}
+
+function profileChart() {
+  const p = data.hourly_profile || [];
+  draw("c_profile", { type: "bar", data: { labels: p.map((_, h) => h + "h"), datasets: [{ data: p,
+    backgroundColor: p.map((_, h) => data.risk_hours.includes(h) ? "#dc2626" : "#60a5fa") }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+  document.getElementById("riskHours").innerHTML = `Heures les plus à risque d'après le modèle : <b>${data.risk_hours.map(h => h + "h").join(", ")}</b> (UTC). Un coefficient positif signifie plus d'erreurs que la moyenne à cette heure.`;
+}
+
+function forecastTable() {
+  const es = {}; ((data.es_ml && data.es_ml.forecast) || []).forEach(f => es[hourKey(f.t)] = f);
+  document.getElementById("forecastTable").innerHTML = data.forecast.map(f => {
+    const e = es[hourKey(f.t)], over = f.yhat > data.settings.threshold;
+    return `<tr class="${over ? "table-danger" : ""}"><td>${hourLabel(f.t)}</td><td class="text-end fw-semibold">${num(f.yhat)}</td>
+      <td class="text-end text-muted">[${num(f.lower)} ; ${num(f.upper)}]</td><td class="text-end">${e ? num(e.yhat) : "-"}</td>
+      <td>${over ? '<span class="badge text-bg-danger">au-dessus du seuil</span>' : ""}</td></tr>`;
+  }).join("");
+}
+
+function anomalies() {
+  const an = (data.es_ml && data.es_ml.anomalies) || [];
+  document.getElementById("anomalies").innerHTML = an.length ? an.slice(-8).reverse().map(a => {
+    const start = new Date(a.t), end = new Date(start.getTime() + 3600e3);
+    return `<li class="mb-1"><span class="badge text-bg-danger me-1">${num(a.score)}</span>${hourLabel(a.t)} : ${num(a.actual, 0)} erreurs (habituel ${num(a.typical)})
+      <a class="ms-1" href="/search?level=ERROR&from=${encodeURIComponent(start.toISOString())}&to=${encodeURIComponent(end.toISOString())}">voir les logs</a></li>`;
+  }).join("") : '<li class="text-muted">Aucune anomalie de score ≥ 50 (ou Elasticsearch ML indisponible).</li>';
+}
+
+function esInfo() {
+  const es = data.es_ml || {};
+  document.getElementById("esInfo").innerHTML = es.available
+    ? `Job ES ML <code>errors-hourly</code> : ${esc(es.job_state)}, datafeed ${esc(es.datafeed_state)}, ${fmtNum(es.processed_records)} logs analysés.` +
+      (es.forecast_error ? `<br>Forecast ES : ${esc(es.forecast_error)}` : "")
+    : `Elasticsearch ML indisponible : ${esc(es.error || "")}. La prévision scikit-learn fonctionne quand même.`;
+}
+
+async function loadRuns() {
+  const runs = (await api("/api/ml/runs?limit=30")).reverse().filter(r => r.status === "OK");
+  draw("c_runs", { type: "line", data: { labels: runs.map(r => fmtDate(r.created_at).slice(0, 16)), datasets: [
+    { label: "MAE du modèle", data: runs.map(r => r.mae), borderColor: "#16a34a", tension: .3 },
+    { label: "MAE meilleure référence", data: runs.map(r => r.baseline_mae), borderColor: "#9ca3af", borderDash: [4, 4], tension: .3 }] },
+    options: { maintainAspectRatio: false, scales: { x: { ticks: { maxTicksLimit: 6 } }, y: { beginAtZero: true } }, plugins: { legend: { position: "bottom" } } } });
+}
+
+function fillSettings(s) {
+  const form = document.getElementById("settingsForm");
+  for (const [k, v] of Object.entries(s)) {
+    const el = form.elements[k];
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+    el.disabled = !CAN_EDIT;
+  }
+}
+
+document.getElementById("settingsForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const form = e.target, body = {};
+  for (const el of form.elements) if (el.name) body[el.name] = el.type === "checkbox" ? el.checked : el.value;
+  try { await apiJson("/api/ml/settings", "PUT", body); toast("Paramètres enregistrés, réentraînement demandé", "success"); waitForNewRun(); }
+  catch (err) { toast(err.message, "danger"); }
+});
+
+function waitForNewRun() {
+  const before = data && data.created_at, started = Date.now();
+  clearInterval(pollTimer);
+  load();
+  pollTimer = setInterval(async () => {
+    await load();
+    if ((data.created_at && data.created_at !== before && !data.retrain_pending) || Date.now() - started > 120000) clearInterval(pollTimer);
+  }, 5000);
+}
+
+const trainBtn = document.getElementById("train");
+if (trainBtn) trainBtn.addEventListener("click", async () => {
+  try { const r = await api("/api/ml/train", { method: "POST" }); toast(r.message, "primary"); waitForNewRun(); }
+  catch (err) { toast(err.message, "danger"); }
+});
+document.getElementById("refresh").addEventListener("click", load);
+load().catch(err => toast(err.message, "danger"));
+</script>
+{% endblock %}

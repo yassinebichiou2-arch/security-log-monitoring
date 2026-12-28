@@ -30,6 +30,7 @@ from elasticsearch import Elasticsearch
 from pymongo import MongoClient
 
 import rules_engine as engine
+from ml_forecast import MlForecaster
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [worker] %(levelname)s %(message)s")
 logging.getLogger("elastic_transport").setLevel(logging.WARNING)
@@ -398,10 +399,12 @@ def main():
     notifier = Notifier(r, db, os.getenv("SMTP_HOST"), int(os.getenv("SMTP_PORT", "25")),
                         os.getenv("MAIL_FROM", "soc-alerts@security.local"), os.getenv("APP_URL", "http://localhost:8000"))
     worker = AlertWorker(es, db, r, notifier)
+    ml = MlForecaster(worker)               # module I : prédiction ML des erreurs
     interval = int(os.getenv("CHECK_INTERVAL", "30"))
     while True:
         try:
             worker.seed()
+            ml.seed()
             break
         except Exception as e:
             log.warning("Services pas encore prêts (%s), nouvel essai dans 10 s", e)
@@ -414,6 +417,10 @@ def main():
                 log.info("%s alerte(s) créée(s)", n)
         except Exception as e:
             log.error("Erreur pendant la vérification : %s", e)
+        try:
+            ml.run()                        # toutes les 10 min, ou tout de suite si réentraînement demandé
+        except Exception as e:
+            log.error("Erreur du module ML : %s", e)
         time.sleep(interval)
 
 

@@ -115,6 +115,17 @@ SPEC = {
                                            ("sort", "query", "uploaded_at, filename, size, log_count"), ("order", "query", "asc ou desc")])},
         "/api/metadata/schema": {"get": op("Schémas $jsonSchema et index des collections de métadonnées", "auditeur, admin", "Métadonnées")},
         "/api/metadata/backup": {"get": op("Sauvegarde des collections MongoDB (zip JSON)", "admin", "Métadonnées")},
+        "/api/ml/forecast": {"get": op("Dernière prévision ML des erreurs : historique, prévision scikit-learn avec "
+                                       "intervalle de confiance 95 %, forecast et anomalies Elasticsearch ML",
+                                       "tous", "Machine Learning")},
+        "/api/ml/runs": {"get": op("Historique des entraînements (MAE du modèle contre la meilleure référence)", "tous",
+                                   "Machine Learning", [("limit", "query", "Nombre d'entraînements (30 par défaut)")])},
+        "/api/ml/train": {"post": op("Demande un réentraînement immédiat au worker", "analyste, admin", "Machine Learning")},
+        "/api/ml/settings": {
+            "get": op("Paramètres du module ML", "tous", "Machine Learning"),
+            "put": op("Modifie les paramètres du module ML (puis réentraîne)", "admin", "Machine Learning", body=json_body(
+                {"history_days": 30, "horizon_h": 24, "alpha": 1.0, "threshold": 20, "severity": "MEDIUM",
+                 "cooldown_min": 180, "alert_enabled": True, "es_ml_enabled": True}))},
         "/api/users": {
             "get": op("Liste des utilisateurs", "admin", "Utilisateurs"),
             "post": op("Création d'un utilisateur", "admin", "Utilisateurs", body=json_body(
