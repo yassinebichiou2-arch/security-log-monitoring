@@ -77,7 +77,7 @@ def test_upload_fichier_invalide(client, login):
 
 def test_upload_format_refuse(client, login):
     login("admin")
-    assert client.post("/api/files", data={"file": (io.BytesIO(b"x"), "a.txt")}).status_code == 400
+    assert client.post("/api/files", data={"file": (io.BytesIO(b"x"), "a.exe")}).status_code == 400
 
 
 # ---------- Recherche et statistiques ----------
@@ -295,3 +295,43 @@ def test_parametres_notifications(client, login):
     assert client.put("/api/settings/notifications", json={"webhook_payload": "{pas json"}).status_code == 400
     assert client.put("/api/settings/notifications", json={"escalation_l2_min": 60, "escalation_l3_min": 30}).status_code == 400
     assert client.put("/api/settings/notifications", json={"webhook_url": "ftp://x"}).status_code == 400
+
+
+# ---------- Ajouts : TXT, 404, fil d'Ariane ----------
+GOOD_TXT = (b"# fichier de test\n"
+            b"2026-12-07T23:15:22Z ERROR [ssh] type=auth action=login status=failure user=root ip=41.226.12.10 Failed password\n"
+            b"2026-12-07T23:16:00Z INFO [webmail] Accepted password for admin from 90.45.12.77\n")
+
+
+def test_upload_txt_converti_en_json(client, login, tmp_path):
+    import json
+    login("admin")
+    r = client.post("/api/files", data={"file": (io.BytesIO(GOOD_TXT), "syslog.txt")})
+    assert r.status_code == 201 and r.json["format"] == "txt" and r.json["log_count"] == 2
+    fid = r.json["id"]
+    rows = client.get(f"/api/files/{fid}/preview").json["preview"]
+    assert rows[0]["username"] == "root" and rows[0]["status"] == "failure" and rows[0]["service"] == "ssh"
+    assert rows[1]["source_ip"] == "90.45.12.77" and rows[1]["event_type"] == "auth"   # IP et type déduits du texte
+    assert client.post(f"/api/files/{fid}/ingest").json["status"] == "DONE"
+    out = tmp_path / f"upload_{fid}.json"                                            # lu par le pipeline auth-json
+    assert out.exists() and json.loads(out.read_text().splitlines()[0])["level"] == "ERROR"
+
+
+def test_upload_txt_invalide(client, login):
+    login("admin")
+    r = client.post("/api/files", data={"file": (io.BytesIO(b"ligne sans format\n"), "bad.txt")})
+    assert r.status_code == 400 and "format TXT" in r.json["error"]
+
+
+def test_page_404_personnalisee(client, login):
+    r = client.get("/page-qui-nexiste-pas")
+    assert r.status_code == 404 and "Page introuvable" in r.get_data(as_text=True)
+    api = client.get("/api/route-inconnue")
+    assert api.status_code == 404 and api.json["error"] == "Ressource introuvable"
+
+
+def test_fil_d_ariane(client, login):
+    login("admin")
+    html = client.get("/upload").get_data(as_text=True)
+    assert "breadcrumb" in html and "Accueil" in html
+    assert "breadcrumb-item" not in client.get("/dashboard").get_data(as_text=True)

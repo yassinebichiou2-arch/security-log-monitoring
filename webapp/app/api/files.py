@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import time
 from collections import Counter
@@ -22,6 +23,39 @@ FIELDS = ["timestamp", "level", "service", "event_type", "action", "status",
           "username", "source_ip", "resource", "message"]
 REQUIRED = {"timestamp", "level", "event_type", "source_ip"}
 LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+FORMATS = ("csv", "json", "txt")
+
+# Format TXT (une ligne par log, style syslog) :
+#   2026-12-07T23:15:22Z ERROR [ssh] type=auth action=login status=failure user=root ip=41.226.12.10 Failed password for root
+TXT_LINE = re.compile(r"^(?P<timestamp>\S+)\s+(?P<level>[A-Z]+)\s+\[(?P<service>[^\]]+)\]\s*(?P<rest>.*)$")
+TXT_PAIR = re.compile(r'(\w+)=("[^"]*"|\S+)')
+TXT_KEYS = {"type": "event_type", "event_type": "event_type", "action": "action", "status": "status",
+            "user": "username", "username": "username", "ip": "source_ip", "source_ip": "source_ip",
+            "resource": "resource", "msg": "message", "message": "message"}
+IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def parse_txt_line(line):
+    """Transforme une ligne TXT en dictionnaire avec les mêmes champs que le CSV, ou None si illisible."""
+    m = TXT_LINE.match(line.strip())
+    if not m:
+        return None
+    row = {f: "" for f in FIELDS}
+    row.update(timestamp=m["timestamp"], level=m["level"], service=m["service"])
+    rest = m["rest"]
+    for key, value in TXT_PAIR.findall(rest):
+        if key.lower() in TXT_KEYS:
+            row[TXT_KEYS[key.lower()]] = value.strip('"')
+    free_text = TXT_PAIR.sub("", rest).strip()
+    if not row["message"]:
+        row["message"] = free_text or rest
+    if not row["source_ip"]:                       # IP trouvée dans le texte libre
+        ip = IPV4.search(rest)
+        row["source_ip"] = ip.group(0) if ip else ""
+    if not row["event_type"]:                      # type deviné à partir du message
+        low = row["message"].lower()
+        row["event_type"] = "auth" if any(w in low for w in ("password", "login", "logon", "authentication")) else "system"
+    return row
 
 
 def _serialize(doc):
@@ -52,6 +86,20 @@ def validate(content, fmt, rows=None):
             return 0, [f"en-tête CSV invalide : colonnes attendues dans l'ordre {', '.join(FIELDS)}"]
         for n, row in enumerate(reader, start=2):
             count += 1
+            err = _check_row(row, n)
+            if err:
+                errors.append(err)
+            else:
+                rows.append(row)
+    elif fmt == "txt":
+        for n, line in enumerate(content.splitlines(), start=1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            count += 1
+            row = parse_txt_line(line)
+            if row is None:
+                errors.append(f"ligne {n} : format TXT attendu « DATE NIVEAU [service] clé=valeur ... message »")
+                continue
             err = _check_row(row, n)
             if err:
                 errors.append(err)
@@ -107,8 +155,8 @@ def upload_file():
         return jsonify(error="Aucun fichier envoyé (champ 'file')"), 400
     name = secure_filename(f.filename)
     fmt = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    if fmt not in ("csv", "json"):
-        return jsonify(error="Format refusé : seuls .csv et .json sont acceptés"), 400
+    if fmt not in FORMATS:
+        return jsonify(error="Format refusé : seuls .csv, .json et .txt sont acceptés"), 400
 
     raw = f.read()
     if len(raw) > current_app.config["MAX_UPLOAD_MB"] * 1024 * 1024:
@@ -129,14 +177,21 @@ def upload_file():
         "uploaded_at": datetime.now(timezone.utc),
         "error": "; ".join(errors) if errors else None,
         "duplicate_of": str(twin["_id"]) if twin else None,     # même contenu déjà importé
+        # Le TXT est converti en JSON (une ligne par log) : il passe ensuite par le pipeline Logstash auth-json
+        "stage_format": "json" if fmt == "txt" else fmt,
         **meta,
     }
     doc_id = mongo_service.db.files.insert_one(doc).inserted_id
     audit("UPLOAD_FILE", name, {"status": doc["status"], "log_count": count})
     if not errors:
         os.makedirs(current_app.config["STAGING_DIR"], exist_ok=True)
-        with open(os.path.join(current_app.config["STAGING_DIR"], f"{doc_id}.{fmt}"), "wb") as out:
-            out.write(raw)
+        path = os.path.join(current_app.config["STAGING_DIR"], f"{doc_id}.{doc['stage_format']}")
+        with open(path, "wb") as out:
+            if fmt == "txt":
+                out.write("".join(json.dumps({k: v for k, v in r.items() if v}, ensure_ascii=False) + "\n"
+                                  for r in rows).encode("utf-8"))
+            else:
+                out.write(raw)
     return jsonify(_serialize(doc)), (400 if errors else 201)
 
 
@@ -153,11 +208,12 @@ def preview_file(file_id):
     doc = _get_file(file_id)
     if not doc:
         return jsonify(error="Fichier introuvable"), 404
-    path = os.path.join(current_app.config["STAGING_DIR"], f"{doc['_id']}.{doc['format']}")
+    ext = doc.get("stage_format", doc["format"])
+    path = os.path.join(current_app.config["STAGING_DIR"], f"{doc['_id']}.{ext}")
     if not os.path.exists(path):
         return jsonify(error="Aperçu indisponible (fichier en erreur ou déjà ingéré)"), 409
     with open(path, encoding="utf-8-sig") as fh:
-        if doc["format"] == "csv":
+        if ext == "csv":
             rows = [row for _, row in zip(range(10), csv.DictReader(fh))]
         else:
             rows = [json.loads(line) for _, line in zip(range(10), fh) if line.strip()]
@@ -172,8 +228,9 @@ def ingest_file(file_id):
         return jsonify(error="Fichier introuvable"), 404
     if doc["status"] != "VALIDATED":
         return jsonify(error=f"Ingestion impossible : statut {doc['status']}"), 409
-    src = os.path.join(current_app.config["STAGING_DIR"], f"{doc['_id']}.{doc['format']}")
-    dst = os.path.join(current_app.config["LOGS_INPUT_DIR"], f"upload_{doc['_id']}.{doc['format']}")
+    ext = doc.get("stage_format", doc["format"])
+    src = os.path.join(current_app.config["STAGING_DIR"], f"{doc['_id']}.{ext}")
+    dst = os.path.join(current_app.config["LOGS_INPUT_DIR"], f"upload_{doc['_id']}.{ext}")
     files = mongo_service.db.files
     files.update_one({"_id": doc["_id"]}, {"$set": {"status": "INGESTING"}})
     started = time.perf_counter()

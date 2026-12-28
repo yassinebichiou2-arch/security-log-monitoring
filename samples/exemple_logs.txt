@@ -1,0 +1,13 @@
+# Exemple de fichier TXT accepte par l'upload (une ligne par log, style syslog)
+# Format : DATE NIVEAU [service] cle=valeur ... message libre
+# Cles reconnues : type, action, status, user, ip, resource, msg
+2026-12-28T08:01:12Z INFO [webmail] type=auth action=login status=success user=y.bichiou ip=41.226.12.10 Accepted password for y.bichiou
+2026-12-28T08:03:45Z WARNING [ssh] type=auth action=login status=failure user=root ip=185.220.101.4 Failed password for root
+2026-12-28T08:03:47Z WARNING [ssh] type=auth action=login status=failure user=root ip=185.220.101.4 Failed password for root
+2026-12-28T08:03:49Z ERROR [ssh] type=auth action=login status=failure user=admin ip=185.220.101.4 Failed password for admin
+2026-12-28T08:10:02Z ERROR [webmail] type=intrusion action=sql_injection status=blocked ip=223.104.3.29 resource=/login IDS: sql_injection detected
+2026-12-28T08:15:30Z CRITICAL [erp] type=access action=read status=denied user=stagiaire resource=/finance/salaires.xlsx ip=10.0.4.22 Access denied to confidential file
+2026-12-28T08:20:11Z INFO [firewall] type=firewall action=drop status=blocked ip=45.155.205.99 resource=port:3389 Firewall dropped RDP connection
+2026-12-28T08:25:00Z INFO [admin] type=audit action=config_change status=success user=admin ip=10.0.0.5 resource=/etc/ssh/sshd_config SSH configuration modified
+2026-12-28T08:30:44Z DEBUG [vpn] type=auth action=logout status=success user=a.sboui ip=102.157.33.8 Session closed
+2026-12-28T08:35:19Z INFO [webmail] Accepted password for a.sboui from 102.157.33.8

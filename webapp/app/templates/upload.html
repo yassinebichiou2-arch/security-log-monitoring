@@ -7,13 +7,13 @@
       <h2 class="h6">1. Choisir un fichier</h2>
       <div class="mb-3">
         <label class="form-label small" for="format">Format</label>
-        <select id="format" class="form-select form-select-sm"><option value="csv">CSV</option><option value="json">JSON (une ligne par log)</option></select>
+        <select id="format" class="form-select form-select-sm"><option value="csv">CSV</option><option value="json">JSON (une ligne par log)</option><option value="txt">TXT (style syslog)</option></select>
       </div>
       <div id="drop" class="drop-zone">
         <i class="bi bi-cloud-arrow-up fs-1 text-primary"></i>
         <p class="mb-1">Glissez-déposez un fichier ici</p>
-        <p class="small text-muted mb-0">ou cliquez pour parcourir · 10 Mo maximum</p>
-        <input type="file" id="file" accept=".csv,.json" hidden>
+        <p class="small text-muted mb-0">ou cliquez pour parcourir · {{ config.MAX_UPLOAD_MB }} Mo maximum</p>
+        <input type="file" id="file" accept=".csv,.json,.txt" hidden>
       </div>
       <div class="progress mt-3 d-none" id="progressWrap" style="height:18px">
         <div class="progress-bar progress-bar-striped progress-bar-animated" id="progress" style="width:0%">0 %</div>
@@ -44,6 +44,7 @@
 <script>
 const STATUS = { VALIDATED: "primary", INGESTING: "warning text-dark", DONE: "success", ERROR: "danger" };
 let currentId = null;
+const MAX_MB = {{ config.MAX_UPLOAD_MB }};
 const drop = document.getElementById("drop"), input = document.getElementById("file");
 
 drop.addEventListener("click", () => input.click());
@@ -55,6 +56,7 @@ input.addEventListener("change", () => input.files[0] && send(input.files[0]));
 function send(file) {
   const fmt = document.getElementById("format").value;
   if (!file.name.toLowerCase().endsWith("." + fmt)) { toast(`Le fichier doit avoir l'extension .${fmt}`, "warning"); return; }
+  if (file.size > MAX_MB * 1024 * 1024) { toast(`Fichier trop volumineux : ${MAX_MB} Mo maximum`, "warning"); return; }
   const form = new FormData(); form.append("file", file);
   const xhr = new XMLHttpRequest(), bar = document.getElementById("progress");
   document.getElementById("progressWrap").classList.remove("d-none");

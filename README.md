@@ -157,6 +157,75 @@ docker run --rm -v "${PWD}:/app" -w /app/webapp python:3.12-slim \
   sh -c "pip install -q -r requirements.txt -r requirements-dev.txt && pytest -v"
 ```
 
+<!-- section-mongodb-kafka -->
+## MongoDB : métadonnées et sauvegarde
+
+Chaque fichier importé crée un document dans la collection **`files`** :
+
+| Champ | Contenu |
+|---|---|
+| `filename`, `original_filename`, `format`, `stage_format` | nom sécurisé, nom d'origine, `csv` / `json` / `txt` (un TXT est converti en JSON pour Logstash) |
+| `size`, `encoding`, `line_count`, `checksum_sha256` | taille, encodage, nombre de lignes, empreinte (détection des **doublons** via `duplicate_of`) |
+| `status`, `log_count`, `error_count`, `error` | cycle de vie `VALIDATED → INGESTING → DONE` ou `ERROR` |
+| `first_event_at`, `last_event_at` | période couverte par les logs du fichier |
+| `level_counts`, `event_type_counts`, `service_counts` | répartitions `[{value, count}]`, agrégeables avec `$unwind` |
+| `distinct_ips`, `distinct_users` | nombre d'IP et d'utilisateurs différents |
+| `uploaded_by`, `uploaded_at`, `ingested_by`, `ingested_at`, `ingest_duration_ms` | traçabilité |
+
+Chaque recherche est enregistrée dans **`searches`** (texte, filtres, nombre de résultats, page, tri,
+correction orthographique, `duration_ms`). Les collections `files` et `searches` sont protégées par un
+validateur **`$jsonSchema`** (appliqué au démarrage par `mongo_service.apply_schemas`).
+
+La page **Métadonnées** (admin, auditeur) affiche 8 KPI et 6 graphiques Chart.js calculés par des
+**pipelines d'agrégation** (`$match`, `$group`, `$unwind`, `$sort`, `$dateToString`) ; le lien
+« Requête MongoDB » de chaque graphique montre la pipeline exécutée. Un explorateur construit la
+requête `db.files.find(...)` à partir des filtres. Le bouton **Sauvegarder MongoDB** (admin) télécharge
+un zip JSON de toutes les collections, **sans** la collection `users` (mots de passe).
+
+| Endpoint | Rôle |
+|---|---|
+| `GET /api/metadata/overview?days=30` | KPI, données des graphiques et pipelines utilisées |
+| `GET /api/metadata/files` | explorateur (statut, format, utilisateur, nom, niveau, doublons, dates, taille) |
+| `GET /api/metadata/schema` | schémas `$jsonSchema` et index |
+| `GET /api/metadata/backup` | sauvegarde zip (admin) |
+
+## Streaming Kafka
+
+```
+logs_input/ → Filebeat → Kafka (topic logs-security, 3 partitions) → Logstash (beats-router) → auth-csv / auth-json → Elasticsearch
+```
+
+- **Kafka 3.8 en mode KRaft** (sans Zookeeper), défini dans `docker-compose.kafka.yml`, avec
+  `kafka-init` (création du topic) et **Kafka UI** sur http://localhost:8080.
+- Filebeat publie dans le topic (`output.kafka`, round-robin) ; Logstash consomme avec le groupe
+  `logstash-security` et 3 threads (un par partition). L'entrée `beats` (5044) reste disponible en secours.
+- **Tampon** : si Logstash ou Elasticsearch est arrêté, les logs restent dans Kafka (rétention 7 jours)
+  et sont consommés à la reprise, sans perte.
+
+Le fichier est chargé grâce à `COMPOSE_FILE` dans `.env` (déjà présent dans `.env.example`) :
+
+```
+COMPOSE_PATH_SEPARATOR=;
+COMPOSE_FILE=docker-compose.yml;docker-compose.override.yml;docker-compose.kafka.yml
+```
+
+Vérifier la consommation (colonne `LAG` à 0) :
+
+```bash
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group logstash-security
+```
+
+## Formats d'upload
+
+| Format | Structure attendue |
+|---|---|
+| CSV | en-tête `timestamp,level,service,event_type,action,status,username,source_ip,resource,message` |
+| JSON | un objet par ligne (NDJSON) avec au moins `timestamp`, `level`, `event_type`, `source_ip` |
+| TXT | une ligne par log : `DATE NIVEAU [service] clé=valeur ... message` (clés : `type`, `action`, `status`, `user`, `ip`, `resource`, `msg`) ; l'IP et le type sont déduits du message si absents. Exemple : `samples/exemple_logs.txt` |
+
+Taille maximale configurable par la variable `MAX_UPLOAD_MB` (100 Mo par défaut), vérifiée côté navigateur et côté serveur.
+<!-- fin-section-mongodb-kafka -->
+
 ## Organisation du dépôt
 
 ```

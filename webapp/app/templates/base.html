@@ -36,7 +36,18 @@
         <a href="#" id="logout-btn" class="btn btn-sm btn-outline-danger"><i class="bi bi-box-arrow-right"></i> Déconnexion</a>
       </div>
     </header>
-    <main class="p-3 p-lg-4 flex-grow-1">{% block content %}{% endblock %}</main>
+    <main class="p-3 p-lg-4 flex-grow-1">
+      {% if request.endpoint != "web.dashboard" %}
+      <nav aria-label="Fil d'Ariane">
+        <ol class="breadcrumb small mb-3">
+          <li class="breadcrumb-item"><a href="{{ url_for('web.dashboard') }}"><i class="bi bi-house-door"></i> Accueil</a></li>
+          {% block breadcrumb %}{% endblock %}
+          <li class="breadcrumb-item active" aria-current="page">{{ self.title() }}</li>
+        </ol>
+      </nav>
+      {% endif %}
+      {% block content %}{% endblock %}
+    </main>
     <footer class="app-footer border-top bg-white px-4 py-2">
       Security Log Monitoring · Scénario C (sécurité et authentification) · Mini-projet ELK, ITBS 3GLB · 2026
     </footer>

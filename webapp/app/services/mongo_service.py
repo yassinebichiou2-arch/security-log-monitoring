@@ -24,7 +24,8 @@ SCHEMAS = {
         "properties": {
             "filename": {"bsonType": "string", "description": "nom sécurisé du fichier"},
             "original_filename": {"bsonType": "string", "description": "nom d'origine envoyé par le navigateur"},
-            "format": {"enum": ["csv", "json"], "description": "format du fichier"},
+            "format": {"enum": ["csv", "json", "txt"], "description": "format du fichier"},
+            "stage_format": {"enum": ["csv", "json"], "description": "format transmis a Logstash (TXT converti en JSON)"},
             "size": {"bsonType": ["int", "long"], "minimum": 0, "description": "taille en octets"},
             "status": {"enum": ["VALIDATED", "INGESTING", "DONE", "ERROR"], "description": "cycle de vie du fichier"},
             "log_count": {"bsonType": ["int", "long"], "minimum": 0, "description": "nombre de logs"},
